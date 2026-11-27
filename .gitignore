@@ -1,0 +1,19 @@
+# Python cache
+**/__pycache__/
+
+# Project directories
+/bin/
+/venv/
+
+# Installers and binaries
+*.exe
+*.msi
+*.msix
+*.msixbundle
+*.appx
+*.appxbundle
+*.deb
+*.rpm
+*.dmg
+*.pkg
+*.app/
