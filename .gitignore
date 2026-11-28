@@ -1,8 +1,13 @@
+
 # Python cache
 **/__pycache__/
 
 # Project directories
-/bin/
+/LibreOffice/
+/LibreOfficeInstallerBackupDirectory/
+/libre_office_*/
+/testFiles/
+!/testFiles/testDocxFile.docx
 /venv/
 
 # Installers and binaries

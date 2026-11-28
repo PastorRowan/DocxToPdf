@@ -6,11 +6,13 @@ from pathlib import Path
 
 from urllib.request import urlretrieve
 from urllib.parse import urlparse
-from typing import Callable
-
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
+from typing import Callable
 import time
+import subprocess
+import shutil
+import tempfile
 
 class OperatingSystems(Enum):
     WINDOWS = "windows"
@@ -186,11 +188,11 @@ def _getCompatibleVersion() -> LibreOfficeVersions | None:
 
 def _getDownloadUrl(
     operatingSystem: OperatingSystems,
-    version: OperatingSystemVersion,
+    libreOfficeVersion: LibreOfficeVersions,
     architecture: Architectures
-):
+) -> str | None:
 
-    version = version.value
+    version = libreOfficeVersion.value
 
     platformDirectory: str = ""
     filename: str = ""
@@ -274,7 +276,7 @@ def _downloadFile(
 
         # Check whether the file has already been downloaded.
         if _isFileAlreadyDownloaded(url, destination):
-            print(f"File already downloaded: {destination}")
+            print(f"File already downloaded at '{destination}'")
             return True
 
         for attempt in range(1, maximumRetries + 1):
@@ -295,9 +297,7 @@ def _downloadFile(
                     headers=headers
                 )
 
-                print(
-                    f"\nDownload attempt {attempt}/{maximumRetries}"
-                )
+                print(f"\nDownload attempt {attempt}/{maximumRetries}")
 
                 with urlopen(request, timeout=30) as response:
                     statusCode = response.status
@@ -324,9 +324,7 @@ def _downloadFile(
                         )
 
                         if rangeStart != downloadedSize:
-                            raise RuntimeError(
-                                "Server returned an unexpected byte range"
-                            )
+                            raise RuntimeError("Server returned an unexpected byte range")
 
                         fileMode = "ab"
 
@@ -335,9 +333,7 @@ def _downloadFile(
                         # Server ignored Range; restart the download.
                         downloadedSize = 0
 
-                        contentLength = response.headers.get(
-                            "Content-Length"
-                        )
+                        contentLength = response.headers.get("Content-Length")
 
                         totalSize = (
                             int(contentLength)
@@ -389,25 +385,220 @@ def _downloadFile(
 
             except Exception as e:
 
-                print(
-                    f"\nDownload attempt {attempt} failed: {e}"
-                )
+                print(f"\nDownload attempt {attempt} failed: {e}")
 
                 if attempt < maximumRetries:
 
-                    print(
-                        "Retrying in 3 seconds..."
-                    )
+                    print("Retrying in 3 seconds...")
 
                     time.sleep(3)
 
-        print(
-            f"Download failed after {maximumRetries} attempts."
+        print(f"Download failed after {maximumRetries} attempts.")
+
+        return False
+
+def _extractMsi(
+    msiPath: Path,
+    destination: Path
+) -> bool:
+
+    try:
+
+        print(f"Extracting msi from '{msiPath}' to '{destination}'")
+
+        destination.parent.mkdir(
+            parents=True,
+            exist_ok=True
         )
+
+        with tempfile.TemporaryDirectory(
+            prefix="libreoffice_",
+            dir=destination.parent
+        ) as temporaryDirectory:
+
+            temporaryPath = Path(temporaryDirectory)
+
+            # Extract MSI using Windows Installer.
+            subprocess.run(
+                [
+                    "msiexec",
+                    "/a",
+                    str(msiPath),
+                    "/qn",
+                    "/norestart",
+                    f"TARGETDIR={temporaryPath}"
+                ],
+                check=True
+            )
+
+            # Locate the LibreOffice executable.
+            executablePath = next(
+                temporaryPath.rglob("soffice.exe"),
+                None
+            )
+
+            if executablePath is None:
+                raise FileNotFoundError("Could not find soffice.exe in extracted MSI")
+
+            # LibreOffice root is two directories above soffice.exe.
+            extractedDirectory = executablePath.parent.parent
+
+            # Back up the existing installation.
+            backupDirectory = destination.with_name(destination.name + ".old")
+
+            if backupDirectory.exists():
+                shutil.rmtree(backupDirectory)
+
+            if destination.exists():
+                destination.replace(backupDirectory)
+
+            try:
+
+                # Create the destination directory.
+                destination.mkdir(
+                    parents=True,
+                    exist_ok=True
+                )
+
+                # Move the contents of the extracted LibreOffice directory.
+                for item in extractedDirectory.iterdir():
+
+                    shutil.move(
+                        str(item),
+                        str(destination / item.name)
+                    )
+
+            except Exception:
+
+                # Remove incomplete installation.
+                if destination.exists():
+                    shutil.rmtree(destination)
+
+                # Restore previous installation.
+                if backupDirectory.exists():
+                    backupDirectory.replace(destination)
+
+                raise
+
+            # Remove the previous installation after successful extraction.
+            if backupDirectory.exists():
+                shutil.rmtree(backupDirectory)
+
+        print(f"LibreOffice extracted successfully: {destination}")
+
+        print(f"Cleaning up backup directory at '{backupDirectory}'")
+
+        # Remove previous installation after successful extraction.
+        if backupDirectory.exists():
+            shutil.rmtree(backupDirectory)
+
+        return True
+
+    except Exception as e:
+
+        print(f"Failed to extract LibreOffice MSI: {e}")
+        return False
+
+def testLibreOfficeCLIPdfConversion(
+    libreOfficePath: Path,
+    inputDocxFilePath: Path,
+    outputFilePath: Path
+) -> bool:
+
+    try:
+
+        # Validate LibreOffice executable.
+        if not libreOfficePath.is_file():
+            raise FileNotFoundError(f"LibreOffice executable not found: {libreOfficePath}")
+
+        # Validate input DOCX file.
+        if not inputDocxFilePath.is_file():
+            raise FileNotFoundError(f"Input DOCX file not found: {inputDocxFilePath}")
+
+        # Validate output file extension.
+        if outputFilePath.suffix.lower() != ".pdf":
+            raise ValueError("Output file must have a .pdf extension")
+
+        # Create output directory.
+        outputFilePath.parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        # Determine the PDF filename generated by LibreOffice.
+        generatedPdfPath = (
+            outputFilePath.parent /
+            f"{inputDocxFilePath.stem}.pdf"
+        )
+
+        print(
+            f"Testing libre office pdf conversion with:\n"
+            f"libre office executable path '{libreOfficePath}'\n"
+            f"input file '{inputDocxFilePath}'\n"
+            f"output file '{outputFilePath}'"
+        )
+
+        # Run LibreOffice in headless mode.
+        result = subprocess.run(
+            [
+                str(libreOfficePath),
+                "--headless",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(outputFilePath.parent),
+                str(inputDocxFilePath)
+            ],
+            capture_output=True,
+            text=True,
+            timeout=120
+        )
+
+        # Check the process exit code.
+        if result.returncode != 0:
+            raise RuntimeError(f"LibreOffice conversion failed:\n{result.stderr}")
+
+        # Verify the generated PDF.
+        if not generatedPdfPath.is_file():
+            raise FileNotFoundError(
+                f"PDF was not generated: {generatedPdfPath}\n"
+                f"{result.stdout}"
+            )
+
+        if outputFilePath.stat().st_size == 0:
+            raise RuntimeError("Generated PDF is empty")
+
+        if generatedPdfPath.stat().st_size == 0:
+            raise RuntimeError("Generated PDF is empty")
+
+        # Move the generated PDF to the requested output path.
+        if generatedPdfPath != outputFilePath:
+            generatedPdfPath.replace(outputFilePath)
+
+        print(
+            f"LibreOffice CLI PDF conversion successful: "
+            f"{outputFilePath}"
+        )
+
+        return True
+
+    except Exception as e:
+        print(f"LibreOffice CLI PDF conversion test failed: {e}")
+        return False
 
 def updateLibreOffice() -> bool:
 
     try:
+
+        isTestSuccessful = testLibreOfficeCLIPdfConversion(
+            libreOfficePath=Paths.libreOfficeExecutable(),
+            inputDocxFilePath=Paths.testDocxFile(),
+            outputFilePath=Paths.testOuputFile()
+        )
+
+        if isTestSuccessful:
+            print("Skipping update because Libre O pdf conversion test was successful.")
+            return True
 
         platformInfo = getPlatformInfo()
 
@@ -422,19 +613,26 @@ def updateLibreOffice() -> bool:
             f"{libreOfficeVersion.value}"
         )
 
-        operatingSystem = OperatingSystems(
-            platformInfo.operatingSystem
-        )
+        operatingSystem = OperatingSystems(platformInfo.operatingSystem)
 
-        architecture = Architectures(
-            platformInfo.architecture
-        )
+        architecture = Architectures(platformInfo.architecture)
+
+        # Check whether LibreOffice is already extracted.
+        if (
+            Paths.libreOfficeDirectory().is_dir()
+            and Paths.libreOfficeExecutable().is_file()
+        ):
+            print(
+                f"LibreOffice already exists: "
+                f"{Paths.libreOfficeExecutable}"
+            )
+            return True
 
         # Construct download URL
         downloadUrl = _getDownloadUrl(
-            operatingSystem,
-            libreOfficeVersion,
-            architecture
+            operatingSystem=operatingSystem,
+            libreOfficeVersion=libreOfficeVersion,
+            architecture=architecture
         )
 
         if downloadUrl is None:
@@ -445,11 +643,13 @@ def updateLibreOffice() -> bool:
             urlparse(downloadUrl).path
         ).name
 
-        downloadPath = (
-            Paths.libreOfficeDirectory() / filename
-        )
+        # Download MSI into cache.
+        downloadPath = Paths.libreOfficeInstallerBackupDirectory() / filename
 
-        def downloadProgress(downloadedSize: int, totalSize: int):
+        def downloadProgress(
+            downloadedSize: int,
+            totalSize: int
+        ):
             downloadedMB = downloadedSize / (1024 * 1024)
             if totalSize > 0:
 
@@ -471,9 +671,17 @@ def updateLibreOffice() -> bool:
 
         # Download LibreOffice
         if not _downloadFile(
-            downloadUrl,
-            downloadPath,
-            downloadProgress
+            url=downloadUrl,
+            destination=downloadPath,
+            progressCallback=downloadProgress
+            # maximumRetries=_
+        ):
+            return False
+
+        # Extract MSI into the LibreOffice directory.
+        if not _extractMsi(
+            msiPath=downloadPath,
+            destination=Paths.libreOfficeDirectory()
         ):
             return False
 
