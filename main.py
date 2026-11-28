@@ -35,14 +35,10 @@ def main():
     applicationFrame: ScrollableFrame = ScrollableFrame(
         master=root
     )
-    applicationFrame.pack(
-        fill="both",
-        expand=True
-    )
 
     contentFrame: ttk.Frame = applicationFrame.contentFrame
 
-    titleLabel: ttk.Label = tk.Label(
+    titleLabel: ttk.Label = ttk.Label(
         master=contentFrame,
         text="DocxToPdf"
     )
@@ -72,7 +68,7 @@ def main():
         pprint(filePaths)
 
         firstFilePath = filePaths[0]
-        initialdir: str | None = None
+        initialdir: Path | None = None
 
         if all(filePath == firstFilePath for filePath in filePaths):
             initialdir = Path(firstFilePath).parent
@@ -98,12 +94,24 @@ def main():
     selectFilesButton.pack()
 
     updatingLibreOfficeLabel: ttk.Label = ttk.Label(
-        master=root
+        master=root,
+        text="Updating LibreOffice..."
+    )
+    updatingLibreOfficeProgressBar: ttk.Progressbar = ttk.Progressbar(
+        master=root,
+        orient="horizontal",
+        mode="determinate",
+        maximum=100,
+        value=0
     )
     updatingLibreOfficeLabel.pack()
 
     def updateLibreOffice() -> None:
         try:
+            def updateLibreOfficeProgressHook(
+                
+            ):
+
             success: bool = LibreOfficeManager.updateLibreOffice()
             if not success:
                 raise Exception("Libre office did not successfully update")

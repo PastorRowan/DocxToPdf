@@ -13,20 +13,20 @@ class ConversionData:
     type OutputFilePath = Path
     type Id = int
 
-    class OutputFileType(Enum):
-        PDF = "pdf",
-        ODT = "odt"
-
-    DEFAULT_OUTPUT_FILE_TYPE = OutputFileType.PDF.value
-    OUTPUT_FILE_TYPES = tuple(OutputFileType)
-    OUTPUT_FILE_TYPE_STRS = tuple(outputFileType.value for outputFileType in OutputFileType)
+    inputFilePath: InputFilePath
+    outputFilePath: OutputFilePath
 
     _id_counter: ClassVar[itertools.count] = itertools.count(start=1)
 
-    inputFilePath: InputFilePath
-    outputFilePath: OutputFilePath
     id: Id = field(default_factory=lambda: next(ConversionData._id_counter))
 
+    class OutputFileType(Enum):
+        PDF = "pdf"
+        ODT = "odt"
+
+    DEFAULT_OUTPUT_FILE_TYPE = OutputFileType.PDF.value
+    OUTPUT_FILE_TYPES: tuple[ OutputFileType, ... ] = tuple(OutputFileType)
+    OUTPUT_FILE_TYPE_STRS: tuple[ str, ...] = tuple(outputFileType.value for outputFileType in OutputFileType)
 
     def getOutputFileType(self) -> ConversionData.OutputFileType:
         extension = self.outputFilePath.suffix.lstrip(".").lower()

@@ -11,8 +11,8 @@ def testFilesDirectory() -> Path:
 def testDocxFile() -> Path:
     return testFilesDirectory() / "testDocxFile.docx"
 
-def testOuputFile() -> Path:
-    return testFilesDirectory() / "testPdfFile.pdf"
+def testOutputDir() -> Path:
+    return testFilesDirectory()
 
 def libreOfficeInstallerBackupDirectory() -> Path:
     return projectRootDir() / "LibreOfficeInstallerBackupDirectory"

@@ -6,7 +6,7 @@
 /LibreOffice/
 /LibreOfficeInstallerBackupDirectory/
 /libre_office_*/
-/testFiles/
+/testFiles/*
 !/testFiles/testDocxFile.docx
 /venv/
 
