@@ -1,18 +1,23 @@
 
 from pathlib import Path
 
-
 def projectRootDir() -> Path:
     return Path(__file__).resolve().parent
 
-def testFilesDirectory() -> Path:
+def libreOfficeManagerDirectory() -> Path:
+    return projectRootDir() / "LibreOfficeManager"
+
+def _testFilesDirectory() -> Path:
     return projectRootDir() / "testFiles"
 
-def testDocxFile() -> Path:
-    return testFilesDirectory() / "testDocxFile.docx"
-
 def testOutputDir() -> Path:
-    return testFilesDirectory()
+    return _testFilesDirectory()
+
+def testDocxFile() -> Path:
+    return _testFilesDirectory() / "testDocxFile.docx"
+
+def testOutputFile() -> Path:
+    return _testFilesDirectory() / "testDocxFile.pdf"
 
 def libreOfficeInstallerBackupDirectory() -> Path:
     return projectRootDir() / "LibreOfficeInstallerBackupDirectory"
@@ -22,3 +27,9 @@ def libreOfficeDirectory() -> Path:
 
 def libreOfficeExecutable() -> Path:
     return libreOfficeDirectory() / "program" / "soffice.exe"
+
+def libreOfficePythonExecutable() -> Path:
+    return libreOfficeDirectory() / "program" / "python.exe"
+
+def libreOfficePythonServerScript() -> Path:
+    return libreOfficeManagerDirectory() / "LibreOfficeServer.py"

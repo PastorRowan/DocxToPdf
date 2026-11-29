@@ -1,12 +1,13 @@
 
 import Types
+from .LibreOfficeManager import libreOfficeManager
 
 import threading
 import time
 import os
 import copy
 
-class ConversionQueue:
+class ConversionDataQueue:
 
     def __init__(self) -> None:
         self._conversionDatas: Types.ConversionDatas = {}
@@ -107,10 +108,16 @@ class ConversionQueue:
                 if not conversionData.isValid():
                     raise Exception("conversion data is invalid")
 
-                print("Convert file here")
+                if not libreOfficeManager.startConversion(
+                        inputFilePath=conversionData.inputFilePath,
+                        outputFilePath=conversionData.outputFilePath,
+                    ):
+                    raise RuntimeError("Failed to convert")
 
             except Exception as e:
                 print("Failed to convert file: ", e)
             finally:
                 if conversionData is not None:
                     self.removeConversionDataById(conversionData.id)
+
+conversionDataQueue = ConversionDataQueue()

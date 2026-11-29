@@ -1,7 +1,12 @@
 
 from ScrollableFrame import ScrollableFrame
+from ConversionDataViews import ConversionDataViews
+from ConversionDataQueue import ConversionQueue
 import Types
-import LibreOfficeManager
+from LibreOfficeManager import (
+    libreOfficeManager,
+    LibreOfficeManager
+)
 
 import tkinter as tk
 from tkinter import ttk
@@ -55,6 +60,10 @@ def main():
     convertToComboBox.set(Types.ConversionData.DEFAULT_OUTPUT_FILE_TYPE)
     convertToComboBox.pack()
 
+    conversionDataViews: ConversionDataViews = ConversionDataViews(
+        master=contentFrame
+    )
+
     def selectFiles():
         print("Select files clicked!")
         filePaths = filedialog.askopenfilenames(
@@ -86,6 +95,8 @@ def main():
 
         print("Output directory: ", outputDirectory)
 
+
+
     selectFilesButton: ttk.Button = ttk.Button(
         master=contentFrame,
         text="Select files",
@@ -93,41 +104,103 @@ def main():
     )
     selectFilesButton.pack()
 
+    conversionDataViews.pack()
+
     updatingLibreOfficeLabel: ttk.Label = ttk.Label(
         master=root,
         text="Updating LibreOffice..."
     )
-    updatingLibreOfficeProgressBar: ttk.Progressbar = ttk.Progressbar(
+    updatingLibreOfficeLabel.pack()
+
+    updatingLibreOfficeCurrentStageLabel: ttk.Label = ttk.Label(
+        master=root,
+        text=" "
+    )
+    updatingLibreOfficeCurrentStageLabel.pack()
+
+    updatingLibreOfficeStageProgressBar: ttk.Progressbar = ttk.Progressbar(
+        master=root,
+        orient="horizontal",
+        mode="determinate",
+        maximum=LibreOfficeManager.UpdateProgressReport.Stage.totalSteps(),
+        value=0
+    )
+    updatingLibreOfficeStageProgressBar.pack()
+
+    updatingLibreOfficeProgressInStageLabel: ttk.Label = ttk.Label(
+        master=root,
+        text="Progress in stage:"
+    )
+    updatingLibreOfficeProgressInStageLabel.pack()
+
+    updatingLibreOfficeProgressInStageProgressBar: ttk.Progressbar = ttk.Progressbar(
         master=root,
         orient="horizontal",
         mode="determinate",
         maximum=100,
         value=0
     )
-    updatingLibreOfficeLabel.pack()
+    updatingLibreOfficeProgressInStageProgressBar.pack()
 
-    def updateLibreOffice() -> None:
+    def updateUpdatingLibreOfficeUI(
+        updateProgressReport: LibreOfficeManager.UpdateProgressReport
+    ) -> None:
+
+        stage = updateProgressReport.currentStage
+
+        updatingLibreOfficeCurrentStageLabel.configure(text=stage.toString())
+
+        updatingLibreOfficeStageProgressBar.configure(value=stage.toStepNumber())
+
+        progress = max(0, min(100, updateProgressReport.progressInStage))
+
+        updatingLibreOfficeProgressInStageProgressBar.configure(value=progress)
+
+    def update() -> None:
         try:
-            def updateLibreOfficeProgressHook(
-                
-            ):
+            def updateProgressHook(
+                updateProgressReport: LibreOfficeManager.UpdateProgressReport
+            ) -> None:
+                root.after(
+                    ms=0,
+                    func=lambda report=updateProgressReport: updateUpdatingLibreOfficeUI(report)
+                )
+            updateResult = libreOfficeManager.update(
+                updateProgressHook=updateProgressHook
+            )
 
-            success: bool = LibreOfficeManager.updateLibreOffice()
+            success = (
+                updateResult.isPackageUpdateSuccessful and
+                updateResult.isCLIWorking and
+                updateResult.isServerStarted and
+                updateResult.isServerWorking
+            )
+
             if not success:
-                raise Exception("Libre office did not successfully update")
+                raise RuntimeError("LibreOffice did not successfully update or pass its health checks.")
+
         except Exception as e:
             print("Failed to update libre office:", e)
         finally:
             def onFinished() -> None:
                 updatingLibreOfficeLabel.pack_forget()
+                updatingLibreOfficeCurrentStageLabel.pack_forget()
+                updatingLibreOfficeStageProgressBar.pack_forget()
+                updatingLibreOfficeProgressInStageLabel.pack_forget()
+                updatingLibreOfficeProgressInStageProgressBar.pack_forget()
+
                 applicationFrame.pack(
                     fill="both",
                     expand=True
                 )
-            root.after(0, onFinished)
+
+            root.after(
+                ms=0,
+                func=onFinished
+            )
 
     t = threading.Thread(
-        target=updateLibreOffice
+        target=update
     )
     t.start()
 
