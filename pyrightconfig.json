@@ -1,0 +1,12 @@
+
+{
+    "executionEnvironments": [
+        {
+            "root": "LibreOfficeManager",
+            "extraPaths": ["LibreOfficeManager"]
+        },
+        {
+            "root": "."
+        }
+    ]
+}

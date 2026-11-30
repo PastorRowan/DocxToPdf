@@ -23,7 +23,7 @@ from urllib.parse import urlparse
 class LibreOfficeManager():
 
     libreOfficePythonServerProcess: subprocess.Popen | None
-    _responseQueue: queue.Queue
+    _responseQueue: queue.Queue[str | None]
     _commandLock: threading.RLock
     _stdoutThread: threading.Thread | None
 
@@ -84,11 +84,11 @@ class LibreOfficeManager():
         try:
 
             for line in process.stdout:
-                try:
-                    response = json.loads(line)
-                    self._responseQueue.put(response)
-                except json.JSONDecodeError:
-                    print(f"Invalid server response: {line}")
+
+                line = line.strip()
+
+                if line:
+                    self._responseQueue.put(line)
 
         except Exception as e:
             print(f"LibreOffice server communication error: {e}")
@@ -97,10 +97,9 @@ class LibreOfficeManager():
 
     def _sendCommand(
         self,
-        command: str,
-        timeout: float = 30,
-        **arguments
-    ):
+        request: Types.Request,
+        timeout: float = 30
+    ) -> str:
 
         with self._commandLock:
 
@@ -119,24 +118,15 @@ class LibreOfficeManager():
                 except queue.Empty:
                     break
 
-            request = {
-                "command": command,
-                **arguments
-            }
-
-            process.stdin.write(json.dumps(request) + "\n")
-
+            process.stdin.write(request.toJson() + "\n")
             process.stdin.flush()
 
-            response = self._responseQueue.get(timeout=timeout)
+            responseJsonLine = self._responseQueue.get(timeout=timeout)
 
-            if response is None:
+            if responseJsonLine is None:
                 raise RuntimeError("LibreOffice Python server terminated.")
 
-            if not response.get("success", False):
-                raise RuntimeError(response.get("error", "Unknown server error."))
-
-            return response.get("result")
+            return responseJsonLine
             """
 C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\LibreOfficeManager\LibreOfficeServer.py C:\Projects\DocxToPdf\LibreOffice\program\soffice.exe
 { "command": "startServer" }
@@ -146,7 +136,10 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
 { "command": "shutdownServer" }
 { "command": "exit" }
             """
-    def startUnoServer(self) -> bool:
+    def startServer(
+        self,
+        startServerRequest=Types.StartServerRequest
+    ) -> Types.StartServerResponse:
 
         print("Starting UNO server")
 
@@ -157,31 +150,44 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
                 print("Starting python server process")
                 if not self._startPythonServerProcess():
                     print("Failed to start python server process")
-                    return False
+                    return Types.StartServerResponse(
+                        id=startServerRequest.id,
+                        success=False,
+                        error=""
+                    )
                 print("Successfully started python server process")
 
                 print("Starting UNO server in python server process")
-                return self._sendCommand(
-                    command="startServer",
+                responseJsonLine =  self._sendCommand(
+                    request=Types.StartServerRequest(),
                     timeout=60
                 )
+                return Types.StartServerResponse.fromJson(responseJsonLine)
 
             except Exception as e:
                 print(f"Failed to start UNO server: {e}")
-                return False
+                return Types.StartServerResponse(
+                    id=startServerRequest.id,
+                    success=False,
+                    error=""
+                )
 
     def startConversion(
         self,
-        inputFilePath: Path,
-        outputFilePath: Path
-    ) -> bool:
+        startConversionRequest: Types.StartConversionRequest
+    ) -> Types.StartConversionResponse:
 
         try:
-            return self._sendCommand(
-                "startConversion",
-                input=str(inputFilePath),
-                output=str(outputFilePath)
+
+            responseJsonLine = self._sendCommand(
+                request=Types.StartConversionRequest(
+                    id=startConversionRequest.id,
+                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
+                    outputFilePath=startConversionRequest.outputFilePath
+                )
             )
+            return Types.StartConversionResponse.fromJson(responseJsonLine)
+
         except Exception as e:
             print(f"Failed to start conversion via UNO server: {e}")
 
@@ -189,45 +195,82 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
 
                 print("Attempting CLI conversion instead.")
                 if not self.cliPdfConversion(
-                    inputDocxFilePath=inputFilePath,
-                    outputPdfFilePath=outputFilePath
+                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
+                    outputPdfFilePath=startConversionRequest.outputFilePath,
                 ):
                     raise RuntimeError("LibreOffice CLI conversion failed.")
 
-                return True
+                return Types.StartConversionResponse(
+                    id=startConversionRequest.id,
+                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
+                    outputFilePath=startConversionRequest.outputFilePath,
+                    success=True
+                )
 
             except Exception as e:
 
-                return False
+                return Types.StartConversionResponse(
+                    id=startConversionRequest.id,
+                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
+                    outputFilePath=startConversionRequest.outputFilePath,
+                    success=False,
+                    error=""
+                )
 
-    def stopConversion(self) -> bool:
+    def stopConversion(
+        self,
+        stopConversionRequest: Types.StopConverionRequest
+    ) -> Types.StopConversionResponse:
 
         try:
-            return self._sendCommand(
-                "stopConversion"
+            responseJsonLine = self._sendCommand(
+                request=Types.StopConverionRequest()
             )
+            return Types.StopConversionResponse.fromJson(responseJsonLine)
 
         except Exception as e:
             print(f"Failed to stop conversion: {e}")
-            return False
+            return Types.StopConversionResponse(
+                id=stopConversionRequest.id,
+                success=False,
+                error=""
+            )
 
-    def getConversionStatus(self) -> dict | None:
+    def getConversionStatus(
+        self,
+        getConversionStatusRequest: Types.GetConversionStatusRequest
+    ) -> Types.GetConversionStatusResponse:
 
         try:
-            return self._sendCommand("getConversionStatus")
+            responseJsonLine = self._sendCommand(
+                request=getConversionStatusRequest
+            )
+            return Types.GetConversionStatusResponse.fromJson(responseJsonLine)
         except Exception as e:
             print(f"Failed to get conversion status: {e}")
-            return None
-
-    def shutdownUnoServer(self) -> bool:
-        try:
-            return self._sendCommand(
-                "shutdownServer",
-                timeout=15
+            return Types.GetConversionStatusResponse(
+                id=getConversionStatusRequest.id,
+                success=False,
+                error=""
             )
-        except Exception as e:
-            print(f"Failed to shut down UNO server: {e}")
-            return False
+
+    def shutdownServer(
+        self,
+        shutdownServerRequest: Types.ShutdownServerRequest = Types.ShutdownServerRequest()
+    ) -> Types.ShutdownServerResponse:
+        with self._commandLock:
+            try:
+                responseJsonLine = self._sendCommand(
+                    request=shutdownServerRequest,
+                    timeout=15
+                )
+                return Types.ShutdownServerResponse.fromJson(responseJsonLine)
+            except Exception as e:
+                return Types.ShutdownServerResponse(
+                    id=shutdownServerRequest.id,
+                    success=False,
+                    error=""
+                )
 
     def shutdownPythonServerProcess(self) -> bool:
 
@@ -244,7 +287,7 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
 
                     try:
                         self._sendCommand(
-                            "exit",
+                            request=Types.ExitRequest(),
                             timeout=15
                         )
 
@@ -268,12 +311,10 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
 
     def testUnoServer(
         self,
-        inputFilePath: Path,
-        outputFilePath: Path
-    ) -> bool:
+        startConversionRequest: Types.StartConversionRequest
+    ) -> Types.StartConversionResponse:
         return self.startConversion(
-            inputFilePath=inputFilePath,
-            outputFilePath=outputFilePath
+            startConversionRequest=startConversionRequest
         )
 
     def cliPdfConversion(
@@ -436,7 +477,12 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
 
                 # Stop the UNO server.
                 if self.isPythonServerProcessRunning():
-                    if not self.shutdownUnoServer():
+                    shutdownServerResponse = self.shutdownServer(
+                        shutdownServerRequest=Types.ShutdownServerRequest(
+
+                        )
+                    )
+                    if not shutdownServerResponse.success:
                         raise RuntimeError("Failed to shut down UNO server.")
 
                 # Stop the Python worker process.
@@ -592,7 +638,9 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
                 )
 
                 # Start the UNO server.
-                updateResult.isServerStarted = self.startUnoServer()
+                startServerResponse = self.startServer()
+
+                updateResult.isServerStarted = startServerResponse.success
 
                 if not updateResult.isServerStarted:
                     print("Failed to start UNO server after update.")
@@ -607,10 +655,14 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
                     Paths.testOutputFile().unlink(missing_ok=True)
 
                     # Test the UNO server.
-                    updateResult.isServerWorking = self.testUnoServer(
-                        inputFilePath=Paths.testDocxFile(),
-                        outputFilePath=Paths.testOutputFile()
+                    startConversionResponse = self.testUnoServer(
+                        startConversionRequest=Types.StartConversionRequest(
+                            inputDocxFilePath=Paths.testDocxFile(),
+                            outputFilePath=Paths.testOutputFile()
+                        )
                     )
+
+                    updateResult.isServerWorking = startConversionResponse.success
 
                     Paths.testOutputFile().unlink(missing_ok=True)
 
