@@ -27,7 +27,7 @@ class ConversionDataView(ttk.LabelFrame):
         self.conversionData = conversionData
 
         # Set label frame title to the input filename.
-        self.configure(text=conversionData.inputFilePath.name)
+        self.configure(text=conversionData.inputFilePath.stem)
 
         self.inputFilePathTitleLabel = ttk.Label(
             master=self,
@@ -83,7 +83,7 @@ class ConversionDataView(ttk.LabelFrame):
         self.conversionData = newConversionData
 
         # Update label frame title.
-        self.configure(text=newConversionData.inputFilePath.name)
+        self.configure(text=newConversionData.inputFilePath.stem)
 
         # Update input file path.
         self.inputFilePathLabel.configure(text=str(newConversionData.inputFilePath))

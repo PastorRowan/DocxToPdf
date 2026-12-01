@@ -5,6 +5,7 @@
 # Project directories
 /LibreOffice/
 /LibreOfficeInstallerBackupDirectory/
+/libreoffice_*/
 /libre_office_*/
 /testFiles/*
 !/testFiles/testDocxFile.docx

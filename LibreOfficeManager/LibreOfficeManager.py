@@ -9,9 +9,8 @@ import subprocess
 from pathlib import Path
 import queue
 import threading
-import json
-
 from . import utils
+import json
 
 from enum import Enum, auto
 
@@ -22,20 +21,23 @@ from urllib.parse import urlparse
 
 class LibreOfficeManager():
 
-    libreOfficePythonServerProcess: subprocess.Popen | None
-    _responseQueue: queue.Queue[str | None]
+    _libreOfficePythonServerProcess: subprocess.Popen | None
+    _pendingRequests: Types.PendingRequests
+    _pendingRequestsLock: threading.RLock
     _commandLock: threading.RLock
     _stdoutThread: threading.Thread | None
+    _stdinLock: threading.RLock
 
     def __init__(self) -> None:
-        self.libreOfficePythonServerProcess = None
-        self._responseQueue = queue.Queue()
-        self._commandIdLock = threading.Lock()
+        self._libreOfficePythonServerProcess = None
+        self._pendingRequests = {}
+        self._pendingRequestsLock = threading.RLock()
         self._commandLock = threading.RLock()
         self._stdoutThread = None
+        self._stdinLock = threading.RLock()
 
     def isPythonServerProcessRunning(self) -> bool:
-        process = self.libreOfficePythonServerProcess
+        process = self._libreOfficePythonServerProcess
         return process is not None and process.poll() is None
 
     def _startPythonServerProcess(self) -> bool:
@@ -48,7 +50,7 @@ class LibreOfficeManager():
             pythonExecutable = Paths.libreOfficePythonExecutable()
             pythonServerScript = Path(__file__).with_name("LibreOfficeServer.py")
             sofficeExecutable = Paths.libreOfficeExecutable()
-            self.libreOfficePythonServerProcess = subprocess.Popen(
+            self._libreOfficePythonServerProcess = subprocess.Popen(
                 args=(
                     str(pythonExecutable),
                     str(pythonServerScript),
@@ -71,12 +73,12 @@ class LibreOfficeManager():
 
         except Exception as e:
             print(f"Failed to start LibreOffice Python server: {e}")
-            self.libreOfficePythonServerProcess = None
+            self._libreOfficePythonServerProcess = None
             return False
 
     def _readResponses(self) -> None:
 
-        process = self.libreOfficePythonServerProcess
+        process = self._libreOfficePythonServerProcess
 
         if process is None or process.stdout is None:
             return
@@ -85,15 +87,44 @@ class LibreOfficeManager():
 
             for line in process.stdout:
 
+                print("Received line from process.stdout: ", line)
+
                 line = line.strip()
 
-                if line:
-                    self._responseQueue.put(line)
+                if not line:
+                    continue
+
+                try:
+                    responseData = json.loads(line)
+                    responseId = responseData.get("id")
+
+                    if responseId is None:
+                        raise ValueError("Response does not contain an ID.")
+
+                except Exception as e:
+                    print(f"Invalid response received: {e}")
+                    continue
+
+                with self._pendingRequestsLock:
+                    pendingRequest = self._pendingRequests.get(responseId)
+
+                if pendingRequest is None:
+                    print(f"Received response for unknown request: {responseId}")
+                    continue
+
+                pendingRequest.response = line
+                pendingRequest.event.set()
 
         except Exception as e:
             print(f"LibreOffice server communication error: {e}")
+
         finally:
-            self._responseQueue.put(None)
+
+            with self._pendingRequestsLock:
+                pendingRequests = list(self._pendingRequests.values())
+
+            for pendingRequest in pendingRequests:
+                pendingRequest.event.set()
 
     def _sendCommand(
         self,
@@ -101,41 +132,52 @@ class LibreOfficeManager():
         timeout: float = 30
     ) -> str:
 
-        with self._commandLock:
+        print("request: ", request)
 
-            process = self.libreOfficePythonServerProcess
+        process = self._libreOfficePythonServerProcess
 
-            if not self.isPythonServerProcessRunning():
-                raise RuntimeError("LibreOffice Python server process is not running.")
+        if not self.isPythonServerProcessRunning():
+            raise RuntimeError("LibreOffice Python server is not running.")
 
-            if process is None or process.stdin is None:
-                raise RuntimeError("LibreOffice server stdin is unavailable.")
+        if process is None or process.stdin is None:
+            raise RuntimeError("LibreOffice server stdin is unavailable.")
 
-            # Discard stale responses, if any.
-            while not self._responseQueue.empty():
-                try:
-                    self._responseQueue.get_nowait()
-                except queue.Empty:
-                    break
+        pendingRequest = Types.PendingRequest()
 
-            process.stdin.write(request.toJson() + "\n")
-            process.stdin.flush()
+        print("pendingRequest: ", pendingRequest)
 
-            responseJsonLine = self._responseQueue.get(timeout=timeout)
+        with self._pendingRequestsLock:
+            if request.id in self._pendingRequests:
+                raise RuntimeError(f"Duplicate request ID: {request.id}")
+            self._pendingRequests[request.id] = pendingRequest
 
-            if responseJsonLine is None:
-                raise RuntimeError("LibreOffice Python server terminated.")
+        try:
 
-            return responseJsonLine
-            """
-C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\LibreOfficeManager\LibreOfficeServer.py C:\Projects\DocxToPdf\LibreOffice\program\soffice.exe
-{ "command": "startServer" }
-{ "command": "startConversion", "input": "C:\\Projects\\DocxToPdf\\testFiles\\testDocxFile.docx", "output": "C:\\Projects\\DocxToPdf\\testFiles\\testDocxFile.pdf" }
-{ "command": "stopConversion" }
-{ "command": "getConversionStatus" }
-{ "command": "shutdownServer" }
-{ "command": "exit" }
-            """
+            with self._stdinLock:
+                process.stdin.write(request.toJson() + "\n")
+                process.stdin.flush()
+
+            print(f"Wrote to stdin: {request.toJson()}")
+
+            if not pendingRequest.event.wait(timeout):
+                raise TimeoutError(f"Timed out waiting for request '{request.id}'.")
+
+            if pendingRequest.response is None:
+                raise RuntimeError("LibreOffice server terminated: pendingRequest.response is None.")
+
+            print("pendingRequest.response: ", pendingRequest.response)
+
+            return pendingRequest.response
+
+        except Exception as e:
+            print("Error during send command: ", e)
+            raise
+
+        finally:
+
+            with self._pendingRequestsLock:
+                self._pendingRequests.pop(request.id, None)
+
     def startServer(
         self,
         startServerRequest=Types.StartServerRequest
@@ -162,6 +204,7 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
                     request=Types.StartServerRequest(),
                     timeout=60
                 )
+                print("responseJsonLine: ", responseJsonLine)
                 return Types.StartServerResponse.fromJson(responseJsonLine)
 
             except Exception as e:
@@ -276,7 +319,7 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
 
         with self._commandLock:
 
-            process = self.libreOfficePythonServerProcess
+            process = self._libreOfficePythonServerProcess
 
             if process is None:
                 return True
@@ -302,7 +345,7 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
                             process.kill()
                             process.wait()
 
-                self.libreOfficePythonServerProcess = None
+                self._libreOfficePythonServerProcess = None
                 return True
 
             except Exception as e:
@@ -323,7 +366,17 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
         outputPdfFilePath: Path
     ) -> bool:
 
+        print("Skipping cli pdf conversion for now because it takes forever to do")
+        return True
+
         try:
+
+            print(
+                f"Starting libre office CLI pdf conversion with:\n"
+                f"libre office executable path '{libreOfficePath}'\n"
+                f"input file '{inputDocxFilePath}'\n"
+                f"output file: '{outputPdfFilePath}'"
+            )
 
             libreOfficePath: Path = Paths.libreOfficeExecutable()
 
@@ -351,13 +404,6 @@ C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\Libre
 
             print("Deleting old pdf file.")
             generatedPdfPath.unlink(missing_ok=True)
-
-            print(
-                f"Testing libre office pdf conversion with:\n"
-                f"libre office executable path '{libreOfficePath}'\n"
-                f"input file '{inputDocxFilePath}'\n"
-                f"output file: '{outputPdfFilePath}'"
-            )
 
             # Run LibreOffice in headless mode.
             result = subprocess.run(

@@ -4,37 +4,41 @@ from ConversionDataView import ConversionDataView
 
 import tkinter as tk
 from tkinter import ttk
+from collections.abc import Sequence
 
 class ConversionDataViews(ttk.Frame):
+
+    conversionDataViews: dict[
+        Types.ConversionData.Id,
+        ConversionDataView
+    ]
+    conversionDataViewsContainer: ttk.Frame
 
     def __init__(
         self,
         master: tk.Misc
     ) -> None:
         super().__init__(
-            master
+            master=master
         )
 
-        self.conversionDataViews: dict[
-            Types.ConversionData.Id,
-            ConversionDataView
-        ] = {}
+        self.conversionDataViews = {}
 
-        self.conversionsContainer = ttk.Frame(
+        self.conversionDataViewsContainer = ttk.Frame(
             master=self
         )
-        self.conversionsContainer.pack(
+        self.conversionDataViewsContainer.pack(
             fill="both",
-            expand=True
+            expand=False
         )
 
-    def addConversion(
+    def addConversionDataView(
         self,
         conversionData: Types.ConversionData
     ) -> ConversionDataView:
 
         conversionDataView = ConversionDataView(
-            master=self.conversionsContainer,
+            master=self.conversionDataViewsContainer,
             conversionData=conversionData
         )
 
@@ -48,7 +52,7 @@ class ConversionDataViews(ttk.Frame):
 
         return conversionDataView
 
-    def updateConversion(
+    def updateConversionDataView(
         self,
         conversionData: Types.ConversionData
     ) -> None:
@@ -56,38 +60,37 @@ class ConversionDataViews(ttk.Frame):
         if conversionDataView is not None:
             conversionDataView.updateConversionData(conversionData)
 
-    def removeConversion(
+    def removeConversionDataViewById(
         self,
         conversionId: Types.ConversionData.Id
     ) -> None:
-
         conversionDataView = self.conversionDataViews.pop(
             conversionId,
             None
         )
-
         if conversionDataView is not None:
             conversionDataView.destroy()
 
-    def updateConversions(
+    def updateConversionDataViews(
         self,
-        conversionDatas: Types.ConversionDatas
+        conversionDatas: Sequence[Types.ConversionData]
     ) -> None:
 
         # Remove views for conversions that no longer exist.
         for conversionId in list(self.conversionDataViews.keys()):
             if conversionId not in conversionDatas:
-                self.removeConversion(conversionId)
+                self.removeConversionDataViewById(conversionId)
 
         # Add or update conversion views.
-        for conversionId, conversionData in conversionDatas.items():
-            conversionDataView = self.conversionDataViews.get(conversionId)
+        for conversionData in conversionDatas:
+            conversionDataId = conversionData.id
+            conversionDataView = self.conversionDataViews.get(conversionDataId)
             if conversionDataView is None:
-                self.addConversion(conversionData)
+                self.addConversionDataView(conversionData)
             else:
                 conversionDataView.updateConversionData(conversionData)
 
-    def clearConversions(self) -> None:
+    def clearConversionDataViews(self) -> None:
         for conversionDataView in self.conversionDataViews.values():
             conversionDataView.destroy()
         self.conversionDataViews.clear()

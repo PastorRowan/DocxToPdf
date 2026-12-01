@@ -1,6 +1,8 @@
 
 import Types
-from .LibreOfficeManager import libreOfficeManager
+import LibreOfficeManager
+from LibreOfficeManager import libreOfficeManager
+from collections.abc import Iterable
 
 import threading
 import time
@@ -43,6 +45,17 @@ class ConversionDataQueue:
             print(f"Failed to get conversion data with id '{conversionId}': ", e)
             return None
 
+    def _getNextConversionData(self) -> Types.ConversionData | None:
+        return next(iter(self._conversionDatas.values()), None)
+
+    def getNextConversionData(self) -> Types.ConversionData | None:
+        try:
+            with self._conversionDatasRLock:
+                return copy.deepcopy(self._getNextConversionData())
+        except Exception as e:
+            print(f"Failed to get next conversion data", e)
+            return None
+
     def _addConversionData(
         self,
         conversionData: Types.ConversionData
@@ -63,6 +76,11 @@ class ConversionDataQueue:
         except Exception as e:
             print(f"Failed to add conversion data to queue: ", e)
             return False
+
+    def _addConversionDatas(
+        self,
+        conversionDatas
+    )
 
     def _removeConversionDataById(
         self,
@@ -95,12 +113,11 @@ class ConversionDataQueue:
                 while not self._conversionDatas:
                     self._condition.wait()
 
+            conversionData: Types.ConversionData | None = None
+
             try:
 
-                conversionData: Types.ConversionData | None = None
-
-                with self._conversionDatasRLock:
-                    conversionData = copy.deepcopy(next(iter(self._conversionDatas.values()), None))
+                conversionData = self.getNextConversionData()
 
                 if conversionData is None:
                     raise Exception("conversion data is None because queue is empty")
@@ -108,11 +125,16 @@ class ConversionDataQueue:
                 if not conversionData.isValid():
                     raise Exception("conversion data is invalid")
 
-                if not libreOfficeManager.startConversion(
-                        inputFilePath=conversionData.inputFilePath,
-                        outputFilePath=conversionData.outputFilePath,
-                    ):
-                    raise RuntimeError("Failed to convert")
+                startConversionResponse = libreOfficeManager.startConversion(
+                    startConversionRequest=LibreOfficeManager.Types.StartConversionRequest(
+                        id=str(conversionData.id),
+                        inputDocxFilePath=conversionData.inputFilePath,
+                        outputFilePath=conversionData.outputFilePath
+                    )
+                )
+
+                if not startConversionResponse.success:
+                    raise RuntimeError("Failed to start conversion")
 
             except Exception as e:
                 print("Failed to convert file: ", e)

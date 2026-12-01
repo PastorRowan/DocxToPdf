@@ -7,8 +7,8 @@ import shutil
 import tempfile
 import threading
 import subprocess
-
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 
 import uno
 
@@ -17,19 +17,20 @@ CURRENT_DIRECTORY = Path(__file__).resolve().parent
 if str(CURRENT_DIRECTORY) not in sys.path:
     sys.path.insert(0, str(CURRENT_DIRECTORY))
 
-import Types
+import SharedTypes
 
 class LibreOfficeServer:
 
     sofficePath: Path
     port: int
     process: subprocess.Popen | None
-    context: uno.XComponentContext | None
+    context: object | None
     desktop: object | None
     profileDirectory: Path | None
     lock: threading.RLock
+    conversionControlLock: threading.Lock
     conversionThread: threading.Thread | None
-    conversionStatus: Types.ConversionStatus
+    conversionStatus: SharedTypes.ConversionStatus
     stopRequested: bool
 
     def __init__(
@@ -49,36 +50,35 @@ class LibreOfficeServer:
 
         self.lock = threading.RLock()
 
+        # Serializes conversion start/stop operations.
+        self.conversionControlLock = threading.Lock()
+
         self.conversionThread = None
         self.conversionDocument = None
-
-        self.conversionStatus = Types.ConversionStatus()
+        self.conversionStatus = SharedTypes.ConversionStatus()
 
         self.stopRequested = False
 
     def startServer(
         self,
-        startServerRequest: Types.StartServerRequest
-    ) -> Types.StartServerResponse:
-
+        startServerRequest: SharedTypes.StartServerRequest
+    ) -> SharedTypes.StartServerResponse:
         with self.lock:
-
-            if self.process and self.process.poll() is None:
+            if self.process is not None and self.process.poll() is None:
                 if self.desktop is not None:
-                    return Types.StartServerResponse(
+                    return SharedTypes.StartServerResponse(
                         id=startServerRequest.id,
                         success=False,
-                        error=""
+                        error="LibreOffice server is already running."
                     )
+                raise RuntimeError("LibreOffice process is running but the UNO connection has not been established.")
 
-            if not os.path.isfile(self.sofficePath):
+            if not self.sofficePath.is_file():
                 raise FileNotFoundError(self.sofficePath)
 
-            self.profileDirectory = Path(tempfile.mkdtemp(
-                prefix="libreoffice_profile_"
-            ))
+            self.profileDirectory = Path(tempfile.mkdtemp(prefix="libreoffice_profile_"))
 
-            profileUrl = uno.systemPathToFileUrl(self.profileDirectory)
+            profileUrl = uno.systemPathToFileUrl(str(self.profileDirectory))
 
             args = (
                 self.sofficePath,
@@ -97,105 +97,141 @@ class LibreOfficeServer:
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL
             )
+            process = self.process
 
         resolver = uno.getComponentContext().ServiceManager.createInstanceWithContext(
             "com.sun.star.bridge.UnoUrlResolver",
             uno.getComponentContext()
         )
 
-        connectionUrl = (
-            f"uno:socket,host=127.0.0.1,port={self.port};"
-            "urp;StarOffice.ComponentContext"
-        )
-
-        # Wait for LibreOffice to become available.
+        connectionUrl = f"uno:socket,host=127.0.0.1,port={self.port};urp;StarOffice.ComponentContext"
 
         lastError = None
-
         deadline = time.monotonic() + 80
 
-        while time.monotonic() < deadline:
+        try:
 
-            if self.process.poll() is not None:
-                raise RuntimeError(f"LibreOffice terminated unexpectedly with exit code "f"{self.process.returncode}.")
+            while time.monotonic() < deadline:
 
-            try:
+                if process.poll() is not None:
+                    raise RuntimeError(f"LibreOffice terminated unexpectedly with exit code '{process.returncode}'.")
 
-                context = resolver.resolve(connectionUrl)
+                try:
 
-                desktop = context.ServiceManager.createInstanceWithContext(
-                    "com.sun.star.frame.Desktop",
-                    context
+                    context = resolver.resolve(connectionUrl)
+
+                    desktop = context.ServiceManager.createInstanceWithContext(
+                        "com.sun.star.frame.Desktop",
+                        context
+                    )
+
+                    with self.lock:
+                        self.context = context
+                        self.desktop = desktop
+
+                    return SharedTypes.StartServerResponse(
+                        id=startServerRequest.id,
+                        success=True
+                    )
+
+                except Exception as error:
+
+                    lastError = error
+                    time.sleep(0.5)
+
+            raise TimeoutError(
+                "LibreOffice UNO server connection timed out.\n"
+                f"Last connection error: {lastError}"
+            )
+
+        except Exception:
+
+            if process.poll() is None:
+                process.terminate()
+
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+            with self.lock:
+                self.process = None
+                self.context = None
+                self.desktop = None
+
+            if self.profileDirectory is not None:
+                shutil.rmtree(
+                    self.profileDirectory,
+                    ignore_errors=True
                 )
+                self.profileDirectory = None
 
-                with self.lock:
-                    self.context = context
-                    self.desktop = desktop
-
-                return Types.StartServerResponse(
-                    id=startServerRequest.id,
-                    success=True
-                )
-
-            except Exception as e:
-                lastError = e
-                print(
-                    f"UNO connection attempt failed: {e}",
-                    file=sys.stderr,
-                    flush=True
-                )
-                time.sleep(0.5)
-
-        raise TimeoutError(
-            f"LibreOffice UNO server connection timed out.\n"
-            f"Last connection error: {lastError}"
-        )
+            raise
 
     def startConversion(
         self,
-        startConversionRequest: Types.StartConversionRequest
-    ) -> Types.StartConversionResponse:
+        startConversionRequest: SharedTypes.StartConversionRequest
+    ) -> SharedTypes.StartConversionResponse:
 
-        with self.lock:
+        with self.conversionControlLock:
 
-            if self.desktop is None:
-                raise RuntimeError("LibreOffice server is not running.")
+            with self.lock:
 
-            if not startConversionRequest.inputDocxFilePath.is_file():
-                raise FileNotFoundError(startConversionRequest.inputDocxFilePath)
+                if self.desktop is None:
+                    raise RuntimeError(
+                        "LibreOffice server is not running."
+                    )
 
-            if self.conversionThread is not None:
-                if self.conversionThread.is_alive():
-                    stopResponse = self.stopConversion()
-                    if not stopResponse.success:
-                        raise RuntimeError("Failed to start another conversion because the current conversion could not be stopped.")
+                if not startConversionRequest.inputDocxFilePath.is_file():
+                    raise FileNotFoundError(
+                        startConversionRequest.inputDocxFilePath
+                    )
 
-            if self.conversionThread is not None:
-                self.conversionThread.join(timeout=5)
+                conversionThread = self.conversionThread
 
-            if self.conversionThread is not None and self.conversionThread.is_alive():
-                raise RuntimeError("The previous conversion has not stopped yet.")
+            # Stop an existing conversion, if necessary.
+            if conversionThread is not None:
 
-            self.stopRequested = False
+                if conversionThread.is_alive():
+                    self._requestStopConversion()
 
-            self.conversionStatus = Types.ConversionStatus(
-                state=Types.ConversionStatus.State.RUNNING,
-                inputDocxFilePath=startConversionRequest.inputDocxFilePath,
-                outputFilePath=startConversionRequest.outputFilePath
-            )
+                # Do not hold self.lock while joining.
+                conversionThread.join(timeout=5)
 
-            self.conversionThread = threading.Thread(
-                target=self._conversionWorker,
-                args=(
-                    startConversionRequest.inputDocxFilePath,
-                    startConversionRequest.outputFilePath
-                ),
-                daemon=True
-            )
+                if conversionThread.is_alive():
+                    raise RuntimeError(
+                        "The previous conversion has not stopped yet."
+                    )
 
-            self.conversionThread.start()
+            with self.lock:
 
-            return Types.StartConversionResponse(
+                if self.desktop is None:
+                    raise RuntimeError(
+                        "LibreOffice server is not running."
+                    )
+
+                self.stopRequested = False
+
+                self.conversionStatus = SharedTypes.ConversionStatus(
+                    state=SharedTypes.ConversionStatus.State.RUNNING,
+                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
+                    outputFilePath=startConversionRequest.outputFilePath
+                )
+
+                self.conversionThread = threading.Thread(
+                    target=self._conversionWorker,
+                    args=(
+                        self.desktop,
+                        startConversionRequest.inputDocxFilePath,
+                        startConversionRequest.outputFilePath
+                    ),
+                    daemon=True
+                )
+
+                self.conversionThread.start()
+
+            return SharedTypes.StartConversionResponse(
                 id=startConversionRequest.id,
                 success=True,
                 inputDocxFilePath=startConversionRequest.inputDocxFilePath,
@@ -204,6 +240,7 @@ class LibreOfficeServer:
 
     def _conversionWorker(
         self,
+        desktop,
         inputDocxFilePath: Path,
         outputFilePath: Path
     ) -> None:
@@ -221,7 +258,7 @@ class LibreOfficeServer:
                 self._property("ReadOnly", True)
             )
 
-            document = self.desktop.loadComponentFromURL(
+            document = desktop.loadComponentFromURL(
                 inputUrl,
                 "_blank",
                 0,
@@ -233,6 +270,7 @@ class LibreOfficeServer:
 
             with self.lock:
                 self.conversionDocument = document
+
                 if self.stopRequested:
                     raise RuntimeError("Conversion cancelled.")
 
@@ -245,86 +283,78 @@ class LibreOfficeServer:
             )
 
             with self.lock:
-                self.conversionDocument = document
-                if self.stopRequested:
-                    self.conversionStatus.state = Types.ConversionStatus.State.CANCELLED
-                    return
 
-            document.storeToURL(
-                outputUrl,
-                (
-                    self._property("FilterName", "writer_pdf_Export"),
-                    self._property("Overwrite", True)
-                )
-            )
-
-            with self.lock:
                 if self.stopRequested:
-                    self.conversionStatus.state = Types.ConversionStatus.State.CANCELLED
+                    self.conversionStatus.state = SharedTypes.ConversionStatus.State.CANCELLED
                 else:
-                    self.conversionStatus.state = Types.ConversionStatus.State.COMPLETED
+                    self.conversionStatus.state = SharedTypes.ConversionStatus.State.COMPLETED
 
         except Exception as error:
-
             with self.lock:
                 if self.stopRequested:
-                    self.conversionStatus.state = Types.ConversionStatus.State.CANCELLED
+                    self.conversionStatus.state = SharedTypes.ConversionStatus.State.CANCELLED
                 else:
-                    self.conversionStatus.state = Types.ConversionStatus.State.FAILED
+                    self.conversionStatus.state = SharedTypes.ConversionStatus.State.FAILED
                     self.conversionStatus.error = str(error)
-
         finally:
             if document is not None:
                 try:
                     document.close(True)
-                except Exception as e:
-                    print("Failed to close document after document conversion: ", e)
+                except Exception as error:
+                    print(
+                        f"Failed to close document: {error}",
+                        file=sys.stderr,
+                        flush=True
+                    )
             with self.lock:
                 self.conversionDocument = None
 
     def _property(self, name, value):
-        prop = uno.createUnoStruct(
-            "com.sun.star.beans.PropertyValue"
-        )
+        prop = uno.createUnoStruct("com.sun.star.beans.PropertyValue")
         prop.Name = name
         prop.Value = value
         return prop
 
-    def stopConversion(
-        self,
-        stopConversionRequest: Types.StopConverionRequest = Types.StopConverionRequest()
-    ) -> Types.StopConversionResponse:
-
+    def _requestStopConversion(self) -> bool:
         with self.lock:
-
-            if not self.conversionThread or not self.conversionThread.is_alive():
-                return Types.StopConversionResponse(
-                    id=stopConversionRequest.id,
-                    success=False,
-                    error="No conversion is currently running."
-                )
-
+            conversionThread = self.conversionThread
+            if conversionThread is None or not conversionThread.is_alive():
+                return False
             self.stopRequested = True
             document = self.conversionDocument
-
         if document is not None:
-
             try:
                 document.close(True)
             except Exception:
                 pass
+        return True
 
-        return Types.StopConversionResponse(
+    def stopConversion(
+        self,
+        stopConversionRequest: SharedTypes.StopConverionRequest
+    ) -> SharedTypes.StopConversionResponse:
+
+        with self.conversionControlLock:
+            stopped = self._requestStopConversion()
+
+        if not stopped:
+            return SharedTypes.StopConversionResponse(
+                id=stopConversionRequest.id,
+                success=False,
+                error="No conversion is currently running."
+            )
+
+        return SharedTypes.StopConversionResponse(
             id=stopConversionRequest.id,
             success=True
         )
 
     def getConversionStatus(
         self,
-        getConversionStatusRequest: Types.GetConversionStatusRequest
-    ) -> Types.GetConversionStatusResponse:
+        getConversionStatusRequest: SharedTypes.GetConversionStatusRequest
+    ) -> SharedTypes.GetConversionStatusResponse:
         with self.lock:
-            return Types.GetConversionStatusResponse(
+            return SharedTypes.GetConversionStatusResponse(
                 id=getConversionStatusRequest.id,
                 success=True,
                 conversionStatus=self.conversionStatus
@@ -332,109 +362,309 @@ class LibreOfficeServer:
 
     def shutdownServer(
         self,
-        shutdownServerRequest: Types.ShutdownServerRequest = Types.ShutdownServerRequest()
-    ) -> Types.ShutdownServerResponse:
+        shutdownServerRequest: SharedTypes.ShutdownServerRequest = SharedTypes.ShutdownServerRequest()
+    ) -> SharedTypes.ShutdownServerResponse:
 
-        stopResponse = self.stopConversion()
-
-        if stopResponse.success:
-            with self.lock:
-                conversionThread = self.conversionThread
-                if conversionThread is not None:
-                    conversionThread.join(timeout=5)
-                    if conversionThread.is_alive():
-                        raise RuntimeError(
-                            "Could not shut down LibreOffice because "
-                            "the conversion thread is still running."
-                        )
+        # Request cancellation first.
+        self._requestStopConversion()
 
         with self.lock:
-                process = self.process
-                self.desktop = None
-                self.context = None
-                self.process = None
-                self.conversionDocument = None
-                self.conversionThread = None
-                self.stopRequested = False
-                self.conversionStatus = Types.ConversionStatus()
+            conversionThread = self.conversionThread
+
+        # Never join while holding self.lock.
+        if conversionThread is not None:
+            conversionThread.join(timeout=5)
+            if conversionThread.is_alive():
+                raise RuntimeError("Could not shut down LibreOffice because the conversion thread is still running.")
+
+        with self.lock:
+            process = self.process
+            profileDirectory = self.profileDirectory
+            self.desktop = None
+            self.context = None
+            self.process = None
+            self.profileDirectory = None
+            self.conversionDocument = None
+            self.conversionThread = None
+            self.stopRequested = False
+            self.conversionStatus = SharedTypes.ConversionStatus()
 
         if process is not None and process.poll() is None:
-
             process.terminate()
-
             try:
                 process.wait(timeout=5)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
 
-        if self.profileDirectory is not None:
+        if profileDirectory is not None:
             shutil.rmtree(
-                self.profileDirectory,
+                profileDirectory,
                 ignore_errors=True
             )
-            self.profileDirectory = None
-        return Types.ShutdownServerResponse(
+        return SharedTypes.ShutdownServerResponse(
             id=shutdownServerRequest.id,
             success=True
         )
 
+responseLock = threading.RLock()
+
 def sendResponse(
-    response: Types.Response
+    response: SharedTypes.Response
 ) -> None:
-    sys.stdout.write(response.toJson() + "\n")
-    sys.stdout.flush()
+    with responseLock:
+        sys.stdout.write(response.toJson() + "\n")
+        sys.stdout.flush()
+
+def makeErrorResponse(
+    request: SharedTypes.Request,
+    error: Exception
+) -> SharedTypes.Response:
+
+    errorMessage = str(error)
+
+    match request.command:
+
+        case SharedTypes.Command.START_SERVER:
+            return SharedTypes.StartServerResponse(
+                id=request.id,
+                success=False,
+                error=errorMessage
+            )
+
+        case SharedTypes.Command.START_CONVERSION:
+            return SharedTypes.StartConversionResponse(
+                id=request.id,
+                success=False,
+                inputDocxFilePath=request.inputDocxFilePath,
+                outputFilePath=request.outputFilePath,
+                error=errorMessage
+            )
+
+        case SharedTypes.Command.STOP_CONVERSION:
+            return SharedTypes.StopConversionResponse(
+                id=request.id,
+                success=False,
+                error=errorMessage
+            )
+
+        case SharedTypes.Command.GET_CONVERSION_STATUS:
+            return SharedTypes.GetConversionStatusResponse(
+                id=request.id,
+                success=False,
+                conversionStatus=SharedTypes.ConversionStatus(
+                    state=SharedTypes.ConversionStatus.State.FAILED,
+                    error=errorMessage
+                ),
+                error=errorMessage
+            )
+
+        case SharedTypes.Command.SHUTDOWN_SERVER:
+            return SharedTypes.ShutdownServerResponse(
+                id=request.id,
+                success=False,
+                error=errorMessage
+            )
+
+        case SharedTypes.Command.EXIT:
+            return SharedTypes.ExitResponse(
+                id=request.id,
+                success=False,
+                error=errorMessage
+            )
+
+        case _:
+            raise ValueError(
+                f"Unsupported command: {request.command}"
+            )
+
+def processRequest(
+    server: LibreOfficeServer,
+    request: SharedTypes.Request
+) -> None:
+
+    try:
+
+        match request.command:
+
+            case SharedTypes.Command.START_SERVER:
+
+                response = server.startServer(
+                    startServerRequest=request
+                )
+
+            case SharedTypes.Command.START_CONVERSION:
+
+                response = server.startConversion(
+                    startConversionRequest=request
+                )
+
+            case SharedTypes.Command.STOP_CONVERSION:
+
+                response = server.stopConversion(
+                    stopConversionRequest=request
+                )
+
+            case SharedTypes.Command.GET_CONVERSION_STATUS:
+
+                response = server.getConversionStatus(
+                    getConversionStatusRequest=request
+                )
+
+            case SharedTypes.Command.SHUTDOWN_SERVER:
+
+                response = server.shutdownServer(
+                    shutdownServerRequest=request
+                )
+
+            case SharedTypes.Command.EXIT:
+
+                shutdownResponse = server.shutdownServer(
+                    shutdownServerRequest=SharedTypes.ShutdownServerRequest(
+                        id=request.id
+                    )
+                )
+
+                response = SharedTypes.ExitResponse(
+                    id=request.id,
+                    success=shutdownResponse.success,
+                    error=shutdownResponse.error
+                )
+
+            case _:
+
+                raise ValueError(
+                    f"Unsupported command: {request.command}"
+                )
+
+        sendResponse(response)
+
+    except Exception as error:
+
+        print(
+            f"Request '{request.id}' failed: {error}",
+            file=sys.stderr,
+            flush=True
+        )
+
+        try:
+            sendResponse(makeErrorResponse(request, error))
+        except Exception as responseError:
+            print(
+                f"Could not send error response: {responseError}",
+                file=sys.stderr,
+                flush=True
+            )
+
+def readRequest(line: str) -> SharedTypes.Request:
+
+    requestData = json.loads(line)
+
+    command = SharedTypes.Command(requestData["command"])
+
+    match command:
+
+        case SharedTypes.Command.START_SERVER:
+            return SharedTypes.StartServerRequest.fromJson(line)
+
+        case SharedTypes.Command.START_CONVERSION:
+            return SharedTypes.StartConversionRequest.fromJson(line)
+
+        case SharedTypes.Command.STOP_CONVERSION:
+            return SharedTypes.StopConverionRequest.fromJson(line)
+
+        case SharedTypes.Command.GET_CONVERSION_STATUS:
+            return SharedTypes.GetConversionStatusRequest.fromJson(line)
+
+        case SharedTypes.Command.SHUTDOWN_SERVER:
+            return SharedTypes.ShutdownServerRequest.fromJson(line)
+
+        case SharedTypes.Command.EXIT:
+            return SharedTypes.ExitRequest.fromJson(line)
+
+        case _:
+            raise ValueError(
+                f"Unsupported command: {command}"
+            )
 
 def main():
 
-    # Allow the application to specify the soffice executable.
-
     if len(sys.argv) < 2:
-        raise RuntimeError("Usage: python.exe C:\\Path\\to\\LibreOfficeServer.py <soffice-path>")
+        raise RuntimeError("Usage: python.exe LibreOfficeServer.py <soffice-path>")
 
     server = LibreOfficeServer(Path(sys.argv[1]))
+
+    executor = ThreadPoolExecutor(max_workers=4)
 
     try:
 
         for line in sys.stdin:
 
+            line = line.strip()
+
+            if not line:
+                continue
+
             try:
 
-                request = Types.Request.fromJson(line)
+                request = readRequest(line)
 
-                match request.command:
-                    case Types.Command.START_SERVER:
-                        response = server.startServer(
-                            startServerRequest=Types.StartServerRequest.fromJson(line)
-                        )
-                    case Types.Command.START_CONVERSION:
-                        response = server.startConversion(
-                            startConversionRequest=Types.StartConversionRequest.fromJson(line)
-                        )
-                    case Types.Command.STOP_CONVERSION:
-                        response = server.stopConversion(
-                            stopConversionRequest=Types.StopConverionRequest.fromJson(line)
-                        )
-                    case Types.Command.GET_CONVERSION_STATUS:
-                        response = server.getConversionStatus(
-                            getConversionStatusRequest=Types.GetConversionStatusRequest.fromJson(line)
-                        )
-                    case Types.Command.SHUTDOWN_SERVER:
-                        response = server.shutdownServer(
-                            shutdownServerRequest=Types.ShutdownServerRequest.fromJson(line)
-                        )
-                    case Types.Command.EXIT:
-                        response = server.shutdownServer()
-                    case _:
-                        raise ValueError(f"Unknown command: {request.command}")
+                command = request.command
 
-                sendResponse(response=response)
+                # Lifecycle operations act as synchronization barriers.
+                if command in (
+                    SharedTypes.Command.START_SERVER,
+                    SharedTypes.Command.SHUTDOWN_SERVER,
+                    SharedTypes.Command.EXIT
+                ):
+
+                    # Finish previously submitted requests first.
+                    executor.shutdown(wait=True)
+
+                    # Process the lifecycle operation synchronously.
+                    processRequest(
+                        server=server,
+                        request=request
+                    )
+
+                    if command == SharedTypes.Command.EXIT:
+                        break
+
+                    # Accept further requests.
+                    executor = ThreadPoolExecutor(max_workers=4)
+
+                else:
+
+                    # Process ordinary requests concurrently.
+                    executor.submit(
+                        processRequest,
+                        server,
+                        request
+                    )
 
             except Exception as error:
-                print(f"Request failed: {error}", file=sys.stderr, flush=True)
+
+                print(
+                    f"Failed to dispatch request: {error}",
+                    file=sys.stderr,
+                    flush=True
+                )
 
     finally:
-        server.shutdownServer(shutdownServerRequest=Types.ShutdownServerRequest())
+
+        executor.shutdown(wait=True)
+
+        try:
+            server.shutdownServer(
+                shutdownServerRequest=SharedTypes.ShutdownServerRequest()
+            )
+        except Exception as error:
+            print(
+                f"Failed to shut down LibreOffice server: {error}",
+                file=sys.stderr,
+                flush=True
+            )
+
 
 if __name__ == "__main__":
     main()

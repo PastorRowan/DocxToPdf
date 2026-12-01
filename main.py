@@ -1,23 +1,29 @@
 
 from ScrollableFrame import ScrollableFrame
 from ConversionDataViews import ConversionDataViews
-from ConversionDataQueue import ConversionQueue
+from ConversionDataQueue import ConversionDataQueue
 import Types
 from LibreOfficeManager import (
     libreOfficeManager,
     LibreOfficeManager
 )
+from FileViews import FileViews
+from InputPaths import InputPaths
 
 import tkinter as tk
 from tkinter import ttk
 import tkinter.font as tkFont
 from tkinter import filedialog
+from tkinter import messagebox
 from pathlib import Path
 import threading
+from enum import Enum
 
 from pprint import pprint
 
 def main():
+
+    coversionDataQueue: ConversionDataQueue = ConversionDataQueue()
 
     root: tk.Tk = tk.Tk()
     root.minsize(
@@ -60,51 +66,174 @@ def main():
     convertToComboBox.set(Types.ConversionData.DEFAULT_OUTPUT_FILE_TYPE)
     convertToComboBox.pack()
 
-    conversionDataViews: ConversionDataViews = ConversionDataViews(
+    inputFilesViews: FileViews = FileViews(
         master=contentFrame
     )
 
-    def selectFiles():
+    def selectFiles() -> None:
         print("Select files clicked!")
-        filePaths = filedialog.askopenfilenames(
-            filetypes=[("Word documents", "*.docx")]
-        )
-
+        filePaths = filedialog.askopenfilenames(filetypes=[("Word documents", "*.docx")])
         if not filePaths:
             return
+        validPaths: list[Path] = []
+        invalidPathStrs: list[str] = []
+        for filePath in filePaths:
+            path = Path(filePath)
+            if (
+                path.exists() and
+                path.is_file() and
+                path.suffix.lower() == ".docx"
+            ):
+                validPaths.append(path)
+            else:
+                invalidPathStrs.append(str(path))
+
+        if len(invalidPathStrs) >= 1:
+            invalidPathsStr: str = "\n".join(invalidPathStrs)
+            messagebox.showerror(
+                title="Invalid files selected",
+                message=f"These files are invalid:\n{invalidPathsStr}",
+                icon="error"
+            )
 
         print("Successfully selected files:")
-        pprint(filePaths)
+        pprint(validPaths)
+        inputFilesViews.addFileViews(validPaths)
 
-        firstFilePath = filePaths[0]
-        initialdir: Path | None = None
-
-        if all(filePath == firstFilePath for filePath in filePaths):
-            initialdir = Path(firstFilePath).parent
-
-        print("initialdir: ", initialdir)
-
-        outputDirectory = filedialog.askdirectory(
-            initialdir=initialdir,
-            title="Select output directory",
-            mustexist=True
-        )
-
-        if not outputDirectory:
-            return
-
-        print("Output directory: ", outputDirectory)
-
-
-
-    selectFilesButton: ttk.Button = ttk.Button(
+    selectDocxFilesButton: ttk.Button = ttk.Button(
         master=contentFrame,
         text="Select files",
         command=selectFiles
     )
-    selectFilesButton.pack()
+    selectDocxFilesButton.pack()
 
+    inputFilesViews.pack()
+
+    class OutputLocationOptions(Enum):
+        SAVE_PDF_FILES_NEXT_TO_DOCX_FILES = "Save PDF files next to their DOCX files"
+        SAVE_PDF_FILES_IN_SELECTED_DIRECTORY = "Save PDF files in a selected directory"
+
+    DEFAULT_OUTPUT_LOCATION_OPTION: OutputLocationOptions = OutputLocationOptions.SAVE_PDF_FILES_NEXT_TO_DOCX_FILES
+
+    _selectedOutputLocationOption: tk.StringVar = tk.StringVar(
+        master=contentFrame,
+        value=DEFAULT_OUTPUT_LOCATION_OPTION.value
+    )
+
+    def getSelectedOutputLocationOption() -> OutputLocationOptions:
+        return OutputLocationOptions(_selectedOutputLocationOption.get())
+
+    savePdfFilesNextToDocxFilesRadioButton: ttk.Radiobutton = ttk.Radiobutton(
+        master=contentFrame,
+        text=OutputLocationOptions.SAVE_PDF_FILES_NEXT_TO_DOCX_FILES.value,
+        variable=_selectedOutputLocationOption,
+        value=OutputLocationOptions.SAVE_PDF_FILES_NEXT_TO_DOCX_FILES.value
+    )
+    savePdfFilesNextToDocxFilesRadioButton.pack()
+
+    savePdfFilesInSelectedDirectoryRadioButton: ttk.Radiobutton = ttk.Radiobutton(
+        master=contentFrame,
+        text=OutputLocationOptions.SAVE_PDF_FILES_IN_SELECTED_DIRECTORY.value,
+        variable=_selectedOutputLocationOption,
+        value=OutputLocationOptions.SAVE_PDF_FILES_IN_SELECTED_DIRECTORY.value
+    )
+    savePdfFilesInSelectedDirectoryRadioButton.pack()
+
+    def convertAllInputFilePaths() -> None:
+
+        selectedOutputLocationOption = getSelectedOutputLocationOption()
+        inputFilePaths = inputFilesViews.getFilePaths()
+
+        if not inputFilePaths:
+            messagebox.showerror(
+                title="No input files selected",
+                message="Please select input files before conversion",
+                icon="error"
+            )
+            return
+
+        outputDirectoryPath: Path | None = None
+
+        match selectedOutputLocationOption:
+
+            case OutputLocationOptions.SAVE_PDF_FILES_NEXT_TO_DOCX_FILES:
+                pass
+
+            case OutputLocationOptions.SAVE_PDF_FILES_IN_SELECTED_DIRECTORY:
+
+                firstInputFilePath = inputFilePaths[0]
+
+                initialDirectory = (
+                    firstInputFilePath.parent
+                    if all(
+                        path.parent == firstInputFilePath.parent
+                        for path in inputFilePaths
+                    )
+                    else None
+                )
+
+                outputDirectoryStr = filedialog.askdirectory(
+                    initialdir=initialDirectory
+                )
+
+                if not outputDirectoryStr:
+                    return
+
+                outputDirectoryPath = Path(outputDirectoryStr)
+
+            case _:
+                raise ValueError(
+                    f"Invalid output location option: "
+                    f"'{selectedOutputLocationOption.value}'"
+                )
+
+        conversionDatas: list[Types.ConversionData] = []
+
+        for inputFilePath in inputFilePaths:
+
+            if outputDirectoryPath is None:
+                outputFilePath = inputFilePath.with_suffix(".pdf")
+            else:
+                outputFilePath = outputDirectoryPath / inputFilePath.with_suffix(".pdf").name
+
+            conversionDatas.append(
+                Types.ConversionData(
+                    inputFilePath=inputFilePath,
+                    outputFilePath=outputFilePath
+                )
+            )
+
+        coversionDataQueue.addConversionDatas(conversionDatas)
+
+    convertAllButton: ttk.Button = ttk.Button(
+        master=contentFrame,
+        text="Convert all",
+        command=convertAllInputFilePaths
+    )
+    convertAllButton.pack()
+
+    conversionDataViews: ConversionDataViews = ConversionDataViews(
+        master=contentFrame
+    )
     conversionDataViews.pack()
+
+    def updateConversionDataViews() -> None:
+
+        conversionDatas = coversionDataQueue.getConversionDatas()
+
+        conversionDatasList = tuple(conversionDatas.values())
+
+        conversionDataViews.updateConversionDataViews(conversionDatasList)
+
+        root.after(
+            ms=1500,
+            func=updateConversionDataViews
+        )
+
+    root.after(
+        ms=0,
+        func=updateConversionDataViews
+    )
 
     updatingLibreOfficeLabel: ttk.Label = ttk.Label(
         master=root,
