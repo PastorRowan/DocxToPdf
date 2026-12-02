@@ -11,6 +11,11 @@ import copy
 
 class ConversionDataQueue:
 
+    _conversionDatas: Types.ConversionDatas
+    _conversionDatasRLock: threading.RLock
+    _condition: threading.Condition
+    _worker: threading.Thread
+
     def __init__(self) -> None:
         self._conversionDatas: Types.ConversionDatas = {}
         self._conversionDatasRLock: threading.RLock = threading.RLock()
@@ -27,6 +32,13 @@ class ConversionDataQueue:
     def getConversionDatas(self) -> Types.ConversionDatas:
         with self._conversionDatasRLock:
             return copy.deepcopy(self._getConversionDatas())
+
+    def _getConversionDatasTuple(self) -> tuple[ Types.ConversionData, ... ]:
+        return tuple(self._conversionDatas.values())
+
+    def getConversionDatasTuple(self) -> tuple[ Types.ConversionData, ... ]:
+        with self._conversionDatasRLock:
+            return self._getConversionDatasTuple()
 
     def _getConversionDataById(
         self,
@@ -58,12 +70,14 @@ class ConversionDataQueue:
 
     def _addConversionData(
         self,
-        conversionData: Types.ConversionData
+        conversionData: Types.ConversionData,
+        notifyConversionDataWorker: bool = True
     ) -> bool:
         if conversionData.id in self._conversionDatas:
             return False
         self._conversionDatas[conversionData.id] = conversionData
-        self._condition.notify()
+        if notifyConversionDataWorker:
+            self._condition.notify()
         return True
 
     def addConversionData(
@@ -79,8 +93,23 @@ class ConversionDataQueue:
 
     def _addConversionDatas(
         self,
-        conversionDatas
-    )
+        conversionDatas: Iterable[Types.ConversionData],
+        notifyConversionDataWorker: bool = True
+    ) -> None:
+        for conversionData in conversionDatas:
+            self._addConversionData(
+                conversionData=conversionData,
+                notifyConversionDataWorker=False
+            )
+        if notifyConversionDataWorker:
+            self._condition.notify()
+
+    def addConversionDatas(
+        self,
+        conversionDatas: Iterable[Types.ConversionData]
+    ) -> None:
+        with self._conversionDatasRLock:
+            self._addConversionDatas(conversionDatas)
 
     def _removeConversionDataById(
         self,

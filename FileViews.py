@@ -6,7 +6,7 @@ from tkinter import ttk
 from pathlib import Path
 import threading
 import copy
-from collections.abc import Sequence
+from collections.abc import Iterable
 
 class FileViews(ttk.Frame):
 
@@ -15,8 +15,11 @@ class FileViews(ttk.Frame):
         FileView
     ]
 
-    fileViews: FileViewsDict
-    fileViewsContainer: ttk.Frame
+    _lock: threading.RLock
+    _fileViews: FileViewsDict
+    # _selectedFileViewsLock:  threading.RLock
+    _selectedFileViews: FileViewsDict
+    _fileViewsContainer: ttk.Frame
 
     def __init__(
         self,
@@ -25,91 +28,208 @@ class FileViews(ttk.Frame):
         super().__init__(
             master=master
         )
-
-        self.fileViews = {}
-
-        self.fileViewsContainer = ttk.Frame(
+        self._lock = threading.RLock()
+        self._fileViews = {}
+        # self._selectedFileViewsLock = threading.RLock()
+        self._selectedFileViews = {}
+        self._fileViewsContainer = ttk.Frame(
             master=self
         )
-        self.fileViewsContainer.pack(
+        self._fileViewsContainer.pack(
             fill="both",
             expand=False
         )
 
+    def _getFileView(
+        self,
+        file: Path
+    ) -> FileView | None:
+        return self._fileViews.get(file, None)
+
+    def getFileView(
+        self,
+        file: Path
+    ) -> FileView | None:
+        with self._lock:
+            return self._getFileView(file)
+
     def _getFileViews(self) -> FileViewsDict:
-        return self.fileViews
+        return self._fileViews
 
     def getFileViews(self) -> FileViewsDict:
-        return copy.deepcopy(self.fileViews)
+        with self._lock:
+            return copy.deepcopy(self._getFileViews())
 
-    def getFilePaths(self) -> tuple[ Path, ... ]:
+    def _getFilePaths(self) -> tuple[ Path, ... ]:
         return tuple(self._getFileViews().keys())
 
-    def addFileView(
+    def getFilePaths(self) -> tuple[ Path, ... ]:
+        with self._lock:
+            return self._getFilePaths()
+
+    def _getSelectedFileViews(self) -> FileViewsDict:
+        return self._selectedFileViews
+
+    def getSelectedFileViews(self) -> FileViewsDict:
+        with self._lock:
+            return copy.deepcopy(self._getSelectedFileViews())
+
+    def _getSelectedFilePaths(self) -> tuple[ Path, ... ]:
+            return tuple(self._getSelectedFileViews().keys())
+
+    def getSelectedFilePaths(self) -> tuple[ Path, ... ]:
+        with self._lock:
+            return self._getSelectedFilePaths()
+
+    def _toggleFileViewSelection(
+        self,
+        file: Path
+    ) -> None:
+        toggledFileView = self._fileViews.get(file, None)
+        if toggledFileView is None:
+            return
+        if toggledFileView._file in self._selectedFileViews:
+            self._selectedFileViews.pop(file, None)
+        else:
+            self._selectedFileViews[file] = toggledFileView
+
+    def toggleFileViewSelection(
+        self,
+        file: Path
+    ) -> None:
+        with self._lock:
+            self._toggleFileViewSelection(file)
+
+    def _removeSelectedFileViews(self) -> None:
+        selectedFilePaths = self._getSelectedFilePaths()
+        self._removeFileViews(selectedFilePaths)
+        self._selectedFileViews.clear()
+
+    def removeSelectedFileViews(self) -> None:
+        with self._lock:
+            self._removeSelectedFileViews()
+
+    def _addFileView(
         self,
         file: Path
     ) -> FileView:
 
-        fileView = FileView(
-            master=self.fileViewsContainer,
-            file=file
-        )
+        def _onFileViewClickCallback(
+            event: tk.Event,
+            fileView: FileView
+        ):
+            print("_onFileViewClickCallback")
 
+        fileView = FileView(
+            master=self._fileViewsContainer,
+            file=file,
+            onClickCallback=_onFileViewClickCallback
+        )
         fileView.pack(
             fill="x",
             padx=5,
             pady=3
         )
-
-        self.fileViews[file] = fileView
-
+        self._fileViews[file] = fileView
         return fileView
 
-    def addFileViews(
+    def addFileView(
         self,
-        files: Sequence[Path]
+        file: Path
+    ) -> FileView:
+        with self._lock:
+            return self._addFileView(file)
+
+    def _addFileViews(
+        self,
+        files: Iterable[Path]
     ) -> None:
         for file in files:
             self.addFileView(file)
+
+    def addFileViews(
+        self,
+        files: Iterable[Path]
+    ) -> None:
+        with self._lock:
+            self._addFileViews(files)
+
+    def _updateFileView(
+        self,
+        file: Path
+    ) -> None:
+        fileView = self._fileViews.get(file)
+        if fileView is not None:
+            fileView.updateFileView(file)
 
     def updateFileView(
         self,
         file: Path
     ) -> None:
-        fileView = self.fileViews.get(file)
-        if fileView is not None:
-            fileView.updateFileView(file)
+        with self._lock:
+            self._updateFileView(file)
 
-    def removeFileView(
+    def _removeFileView(
         self,
         file: Path
     ) -> None:
-        fileView = self.fileViews.pop(
+        fileView = self._fileViews.pop(
             file,
             None
         )
         if fileView is not None:
             fileView.destroy()
 
-    def updateFileViews(
+    def removeFileView(
         self,
-        files: Sequence[Path]
+        file: Path
     ) -> None:
+        with self._lock:
+            self._removeFileView(file)
 
+    def _removeFileViews(
+        self,
+        files: Iterable[Path]
+    ) -> None:
+        for file in files:
+            self._removeFileView(file)
+
+    def removeFileViews(
+        self,
+        files: Iterable[Path]
+    ) -> None:
+        with self._lock:
+            self._removeFileViews(files)
+
+    def _updateFileViews(
+        self,
+        files: Iterable[Path]
+    ) -> None:
         # Remove views for files that no longer exist.
-        for file in list(self.fileViews.keys()):
+        for file in list(self._fileViews.keys()):
             if file not in files:
-                self.removeFileView(file)
+                self._removeFileView(file)
 
         # Add or update conversion views.
         for file in files:
-            fileView = self.fileViews.get(file)
+            fileView = self._fileViews.get(file)
             if fileView is None:
-                self.addFileView(file)
+                self._addFileView(file)
             else:
                 fileView.updateFileView(file)
 
-    def clearFileViews(self) -> None:
-        for fileView in self.fileViews.values():
+    def updateFileViews(
+        self,
+        files: Iterable[Path]
+    ) -> None:
+        with self._lock:
+            self._updateFileViews(files)
+
+    def _clearFileViews(self) -> None:
+        for fileView in self._fileViews.values():
             fileView.destroy()
-        self.fileViews.clear()
+        self._fileViews.clear()
+
+    def clearFileViews(self) -> None:
+        with self._lock:
+            self._clearFileViews()

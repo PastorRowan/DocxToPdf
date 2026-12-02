@@ -8,20 +8,21 @@ from LibreOfficeManager import (
     LibreOfficeManager
 )
 from FileViews import FileViews
-from InputPaths import InputPaths
+import utils
 
 import tkinter as tk
 from tkinter import ttk
 import tkinter.font as tkFont
 from tkinter import filedialog
 from tkinter import messagebox
+from tkinter import simpledialog
 from pathlib import Path
 import threading
 from enum import Enum
 
 from pprint import pprint
 
-def main():
+def main() -> None:
 
     coversionDataQueue: ConversionDataQueue = ConversionDataQueue()
 
@@ -155,14 +156,10 @@ def main():
         outputDirectoryPath: Path | None = None
 
         match selectedOutputLocationOption:
-
             case OutputLocationOptions.SAVE_PDF_FILES_NEXT_TO_DOCX_FILES:
                 pass
-
             case OutputLocationOptions.SAVE_PDF_FILES_IN_SELECTED_DIRECTORY:
-
                 firstInputFilePath = inputFilePaths[0]
-
                 initialDirectory = (
                     firstInputFilePath.parent
                     if all(
@@ -171,30 +168,96 @@ def main():
                     )
                     else None
                 )
-
                 outputDirectoryStr = filedialog.askdirectory(
                     initialdir=initialDirectory
                 )
-
                 if not outputDirectoryStr:
                     return
-
                 outputDirectoryPath = Path(outputDirectoryStr)
-
             case _:
-                raise ValueError(
-                    f"Invalid output location option: "
-                    f"'{selectedOutputLocationOption.value}'"
-                )
+                raise ValueError(f"Invalid output location option: '{selectedOutputLocationOption.value}'")
 
         conversionDatas: list[Types.ConversionData] = []
 
+        reservedOutputPaths: set[Path] = set()
+
         for inputFilePath in inputFilePaths:
+
+            outputFilePath: Path
 
             if outputDirectoryPath is None:
                 outputFilePath = inputFilePath.with_suffix(".pdf")
             else:
                 outputFilePath = outputDirectoryPath / inputFilePath.with_suffix(".pdf").name
+
+            if outputFilePath in reservedOutputPaths:
+                outputFileName: str = outputFilePath.name
+                duplicateFileDialogResult = simpledialog.SimpleDialog(
+                    master=root,
+                    title="Duplicate Output Filename",
+                    text=(
+                        f"Another conversion is already using this filename:\n\n"
+                        f"{outputFileName}\n\n"
+                        f"Would you like to generate a unique filename?"
+                    ),
+                    buttons=[
+                        "Generate unique filename",
+                        "Reject this conversion",
+                        "Cancel all conversions"
+                    ],
+                    default=0,
+                    cancel=2
+                ).go()
+
+                if duplicateFileDialogResult == 0:
+                    outputFilePath = utils.getUniquePath(
+                        path=outputFilePath,
+                        reservedPaths=reservedOutputPaths
+                    )
+                elif duplicateFileDialogResult == 1:
+                    continue
+                elif duplicateFileDialogResult == 2:
+                    # User cancelled
+                    messagebox.showerror(
+                        title="Cancelled conversions",
+                        message="Conversion cancelled",
+                        icon="error"
+                    )
+                    return
+                else:
+                    raise ValueError(f"Invalid duplicate filename dialogue result '{duplicateFileDialogResult}'")
+
+            reservedOutputPaths.add(outputFilePath)
+
+            if outputFilePath.exists():
+                fileAlreadyExistsDialogResult = simpledialog.SimpleDialog(
+                    master=root,
+                    title="File Already Exists",
+                    text=f"The following file already exists:\n\n{outputFilePath}",
+                    buttons=[
+                        "Overwrite",
+                        "Reject this conversion",
+                        "Cancel all conversions"
+                    ],
+                    default=2,
+                    cancel=2
+                ).go()
+                if fileAlreadyExistsDialogResult == 0:
+                    # Overwrite existing PDF
+                    pass
+                elif fileAlreadyExistsDialogResult == 1:
+                    # Reject/skip conversion
+                    continue
+                elif fileAlreadyExistsDialogResult == 2:
+                    # User cancelled
+                    messagebox.showerror(
+                        title="Cancelled conversions",
+                        message="Conversion cancelled",
+                        icon="error"
+                    )
+                    return
+                else:
+                    raise ValueError(f"File already exists dialogue result is invalid '{fileAlreadyExistsDialogResult}'")
 
             conversionDatas.append(
                 Types.ConversionData(
@@ -218,13 +281,8 @@ def main():
     conversionDataViews.pack()
 
     def updateConversionDataViews() -> None:
-
-        conversionDatas = coversionDataQueue.getConversionDatas()
-
-        conversionDatasList = tuple(conversionDatas.values())
-
-        conversionDataViews.updateConversionDataViews(conversionDatasList)
-
+        conversionDatasTuple = coversionDataQueue.getConversionDatasTuple()
+        conversionDataViews.updateConversionDataViews(conversionDatasTuple)
         root.after(
             ms=1500,
             func=updateConversionDataViews

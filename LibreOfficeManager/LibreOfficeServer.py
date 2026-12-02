@@ -107,7 +107,7 @@ class LibreOfficeServer:
         connectionUrl = f"uno:socket,host=127.0.0.1,port={self.port};urp;StarOffice.ComponentContext"
 
         lastError = None
-        deadline = time.monotonic() + 80
+        deadline = time.monotonic() + 100
 
         try:
 
@@ -424,14 +424,12 @@ def makeErrorResponse(
     errorMessage = str(error)
 
     match request.command:
-
         case SharedTypes.Command.START_SERVER:
             return SharedTypes.StartServerResponse(
                 id=request.id,
                 success=False,
                 error=errorMessage
             )
-
         case SharedTypes.Command.START_CONVERSION:
             return SharedTypes.StartConversionResponse(
                 id=request.id,
@@ -440,14 +438,12 @@ def makeErrorResponse(
                 outputFilePath=request.outputFilePath,
                 error=errorMessage
             )
-
         case SharedTypes.Command.STOP_CONVERSION:
             return SharedTypes.StopConversionResponse(
                 id=request.id,
                 success=False,
                 error=errorMessage
             )
-
         case SharedTypes.Command.GET_CONVERSION_STATUS:
             return SharedTypes.GetConversionStatusResponse(
                 id=request.id,
@@ -458,25 +454,20 @@ def makeErrorResponse(
                 ),
                 error=errorMessage
             )
-
         case SharedTypes.Command.SHUTDOWN_SERVER:
             return SharedTypes.ShutdownServerResponse(
                 id=request.id,
                 success=False,
                 error=errorMessage
             )
-
         case SharedTypes.Command.EXIT:
             return SharedTypes.ExitResponse(
                 id=request.id,
                 success=False,
                 error=errorMessage
             )
-
         case _:
-            raise ValueError(
-                f"Unsupported command: {request.command}"
-            )
+            raise ValueError(f"Unsupported command: {request.command}")
 
 def processRequest(
     server: LibreOfficeServer,
@@ -486,56 +477,39 @@ def processRequest(
     try:
 
         match request.command:
-
             case SharedTypes.Command.START_SERVER:
-
                 response = server.startServer(
                     startServerRequest=request
                 )
-
             case SharedTypes.Command.START_CONVERSION:
-
                 response = server.startConversion(
                     startConversionRequest=request
                 )
-
             case SharedTypes.Command.STOP_CONVERSION:
-
                 response = server.stopConversion(
                     stopConversionRequest=request
                 )
-
             case SharedTypes.Command.GET_CONVERSION_STATUS:
-
                 response = server.getConversionStatus(
                     getConversionStatusRequest=request
                 )
-
             case SharedTypes.Command.SHUTDOWN_SERVER:
-
                 response = server.shutdownServer(
                     shutdownServerRequest=request
                 )
-
             case SharedTypes.Command.EXIT:
-
                 shutdownResponse = server.shutdownServer(
                     shutdownServerRequest=SharedTypes.ShutdownServerRequest(
                         id=request.id
                     )
                 )
-
                 response = SharedTypes.ExitResponse(
                     id=request.id,
                     success=shutdownResponse.success,
                     error=shutdownResponse.error
                 )
-
             case _:
-
-                raise ValueError(
-                    f"Unsupported command: {request.command}"
-                )
+                raise ValueError(f"Unsupported command: {request.command}")
 
         sendResponse(response)
 
@@ -563,29 +537,20 @@ def readRequest(line: str) -> SharedTypes.Request:
     command = SharedTypes.Command(requestData["command"])
 
     match command:
-
         case SharedTypes.Command.START_SERVER:
             return SharedTypes.StartServerRequest.fromJson(line)
-
         case SharedTypes.Command.START_CONVERSION:
             return SharedTypes.StartConversionRequest.fromJson(line)
-
         case SharedTypes.Command.STOP_CONVERSION:
             return SharedTypes.StopConverionRequest.fromJson(line)
-
         case SharedTypes.Command.GET_CONVERSION_STATUS:
             return SharedTypes.GetConversionStatusRequest.fromJson(line)
-
         case SharedTypes.Command.SHUTDOWN_SERVER:
             return SharedTypes.ShutdownServerRequest.fromJson(line)
-
         case SharedTypes.Command.EXIT:
             return SharedTypes.ExitRequest.fromJson(line)
-
         case _:
-            raise ValueError(
-                f"Unsupported command: {command}"
-            )
+            raise ValueError(f"Unsupported command: {command}")
 
 def main():
 

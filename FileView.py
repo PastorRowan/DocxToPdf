@@ -1,5 +1,5 @@
 
-import Types
+from collections.abc import Callable
 
 import tkinter as tk
 from tkinter import ttk
@@ -7,14 +7,18 @@ from pathlib import Path
 
 class FileView(ttk.Frame):
 
-    file: Path
-    fileNameLabel: ttk.Label
-    filePathLabel: ttk.Label
+    type OnClickCallback = Callable[[ tk.Event, FileView ], None] | None
+
+    _file: Path
+    _fileNameLabel: ttk.Label
+    _filePathLabel: ttk.Label
+    _onClickCallback: OnClickCallback
 
     def __init__(
         self,
         master,
         file: Path,
+        onClickCallback: OnClickCallback = None,
         **kwargs
     ) -> None:
 
@@ -23,41 +27,52 @@ class FileView(ttk.Frame):
             **kwargs
         )
 
-        self.file = file
+        self._file = file
 
-        self.fileNameLabel = ttk.Label(
+        self._fileNameLabel = ttk.Label(
             master=self,
             text=file.stem
         )
-        self.fileNameLabel.pack(
+        self._fileNameLabel.pack(
             anchor=tk.W,
             padx=10,
             pady=(10, 2)
         )
 
-        self.filePathLabel = ttk.Label(
+        self._filePathLabel = ttk.Label(
             master=self,
             text=str(file),
             wraplength=500
         )
-        self.filePathLabel.pack(
+        self._filePathLabel.pack(
             anchor=tk.W,
             padx=10,
             pady=(0, 10)
         )
+
+        self._onClickCallback = onClickCallback
+        self.bind("<Button-1>", self._onClick)
+
+    def _onClick(
+        self,
+        event: tk.Event
+    ) -> None:
+        print(f"Clicked file: {self._file}")
+        if self._onClickCallback is not None:
+            self._onClickCallback(event, self)
 
     def updateFileView(
         self,
         newFile: Path
     ) -> None:
 
-        if newFile == self.file:
+        if newFile == self._file:
             return
 
-        self.file = newFile
+        self._file = newFile
 
         # Update input file path.
-        self.fileNameLabel.configure(text=str(newFile.stem))
+        self._fileNameLabel.configure(text=str(newFile.stem))
 
         # Update output file path.
-        self.filePathLabel.configure(text=str(newFile))
+        self._filePathLabel.configure(text=str(newFile))

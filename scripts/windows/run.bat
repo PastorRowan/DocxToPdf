@@ -19,6 +19,7 @@ echo Successfully navigated to the project root directory.
 REM Running app
 echo.
 echo Starting application at '%MAIN_PY_PATH%'...
+echo.
 call python3 "%MAIN_PY_PATH%"
 set "EXIT_CODE=%ERRORLEVEL%"
 

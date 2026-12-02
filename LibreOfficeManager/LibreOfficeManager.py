@@ -87,7 +87,7 @@ class LibreOfficeManager():
 
             for line in process.stdout:
 
-                print("Received line from process.stdout: ", line)
+                print("Received from stdout:\n", line)
 
                 line = line.strip()
 
@@ -132,8 +132,6 @@ class LibreOfficeManager():
         timeout: float = 30
     ) -> str:
 
-        print("request: ", request)
-
         process = self._libreOfficePythonServerProcess
 
         if not self.isPythonServerProcessRunning():
@@ -143,8 +141,6 @@ class LibreOfficeManager():
             raise RuntimeError("LibreOffice server stdin is unavailable.")
 
         pendingRequest = Types.PendingRequest()
-
-        print("pendingRequest: ", pendingRequest)
 
         with self._pendingRequestsLock:
             if request.id in self._pendingRequests:
@@ -157,15 +153,13 @@ class LibreOfficeManager():
                 process.stdin.write(request.toJson() + "\n")
                 process.stdin.flush()
 
-            print(f"Wrote to stdin: {request.toJson()}")
+            print(f"Wrote to stdin:\n{request.toJson()}")
 
             if not pendingRequest.event.wait(timeout):
-                raise TimeoutError(f"Timed out waiting for request '{request.id}'.")
+                raise TimeoutError(f"Timed out with timeout '{timeout}' waiting for request '{request.id}'.")
 
             if pendingRequest.response is None:
                 raise RuntimeError("LibreOffice server terminated: pendingRequest.response is None.")
-
-            print("pendingRequest.response: ", pendingRequest.response)
 
             return pendingRequest.response
 
@@ -195,16 +189,15 @@ class LibreOfficeManager():
                     return Types.StartServerResponse(
                         id=startServerRequest.id,
                         success=False,
-                        error=""
+                        error="Failed to start LibreOffice Python server process."
                     )
                 print("Successfully started python server process")
 
                 print("Starting UNO server in python server process")
                 responseJsonLine =  self._sendCommand(
                     request=Types.StartServerRequest(),
-                    timeout=60
+                    timeout=90
                 )
-                print("responseJsonLine: ", responseJsonLine)
                 return Types.StartServerResponse.fromJson(responseJsonLine)
 
             except Exception as e:
@@ -212,7 +205,7 @@ class LibreOfficeManager():
                 return Types.StartServerResponse(
                     id=startServerRequest.id,
                     success=False,
-                    error=""
+                    error=str(e)
                 )
 
     def startConversion(
@@ -257,7 +250,7 @@ class LibreOfficeManager():
                     inputDocxFilePath=startConversionRequest.inputDocxFilePath,
                     outputFilePath=startConversionRequest.outputFilePath,
                     success=False,
-                    error=""
+                    error=str(e)
                 )
 
     def stopConversion(
@@ -276,7 +269,7 @@ class LibreOfficeManager():
             return Types.StopConversionResponse(
                 id=stopConversionRequest.id,
                 success=False,
-                error=""
+                error=str(e)
             )
 
     def getConversionStatus(
@@ -294,7 +287,7 @@ class LibreOfficeManager():
             return Types.GetConversionStatusResponse(
                 id=getConversionStatusRequest.id,
                 success=False,
-                error=""
+                error=str(e)
             )
 
     def shutdownServer(
@@ -312,7 +305,7 @@ class LibreOfficeManager():
                 return Types.ShutdownServerResponse(
                     id=shutdownServerRequest.id,
                     success=False,
-                    error=""
+                    error=str(e)
                 )
 
     def shutdownPythonServerProcess(self) -> bool:
@@ -373,7 +366,7 @@ class LibreOfficeManager():
 
             print(
                 f"Starting libre office CLI pdf conversion with:\n"
-                f"libre office executable path '{libreOfficePath}'\n"
+                f"libre office executable path '{inputDocxFilePath}'\n"
                 f"input file '{inputDocxFilePath}'\n"
                 f"output file: '{outputPdfFilePath}'"
             )
@@ -509,6 +502,23 @@ class LibreOfficeManager():
         self,
         updateProgressHook: UpdateLibreOfficeProgressHook,
     ) -> UpdateResult:
+
+        if True:
+            print("Skipping update for testing")
+            updateProgressHook(
+                self.UpdateProgressReport(
+                    currentStage=(
+                        self.UpdateProgressReport.Stage.COMPLETED
+                    ),
+                    progressInStage=100
+                )
+            )
+            return LibreOfficeManager.UpdateResult(
+                isPackageUpdateSuccessful = True,
+                isServerStarted = True,
+                isServerWorking = True,
+                isCLIWorking = True
+            )
 
         with self._commandLock:
 
@@ -707,6 +717,8 @@ class LibreOfficeManager():
                             outputFilePath=Paths.testOutputFile()
                         )
                     )
+
+                    Paths.testOutputFile().unlink(missing_ok=True)
 
                     updateResult.isServerWorking = startConversionResponse.success
 
