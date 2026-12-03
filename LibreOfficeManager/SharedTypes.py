@@ -16,7 +16,7 @@ class MessageType(Enum):
 
 class Command(Enum):
     START_SERVER = "startServer"
-    START_CONVERSION = "startConversion"
+    CONVERT = "convert"
     STOP_CONVERSION = "stopConversion"
     GET_CONVERSION_STATUS = "getConversionStatus"
     SHUTDOWN_SERVER = "shutdownServer"
@@ -80,13 +80,13 @@ class StartServerResponse(Response):
 
 @dataclass(kw_only=True)
 class ConversionRequest(Request):
-    command = Command.START_CONVERSION
+    command = Command.CONVERT
     inputDocxFilePath: Path
     outputFilePath: Path
 
 @dataclass(kw_only=True)
 class ConversionResponse(Response):
-    command = Command.START_CONVERSION
+    command = Command.CONVERT
     inputDocxFilePath: Path
     outputFilePath: Path
 

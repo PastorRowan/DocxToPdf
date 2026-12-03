@@ -144,7 +144,7 @@ LIBRE_OFFICE_VERSIONS = {
 """
 C:\Projects\DocxToPdf\LibreOffice\program\python.exe C:\Projects\DocxToPdf\LibreOfficeManager\LibreOfficeServer.py C:\Projects\DocxToPdf\LibreOffice\program\soffice.exe
 { "id": "1", "command": "startServer" }
-{ "id": "2", "command": "startConversion", "inputDocxFilePath": "C:\\Projects\\DocxToPdf\\testFiles\\testDocxFile.docx", "outputFilePath": "C:\\Projects\\DocxToPdf\\testFiles\\testDocxFile.pdf" }
+{ "id": "2", "command": "convert", "inputDocxFilePath": "C:\\Projects\\DocxToPdf\\testFiles\\testDocxFile.docx", "outputFilePath": "C:\\Projects\\DocxToPdf\\testFiles\\testDocxFile.pdf" }
 { "id": "3", "command": "stopConversion" }
 { "id": "4", "command": "getConversionStatus" }
 { "id": "5", "command": "shutdownServer" }

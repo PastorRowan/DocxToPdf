@@ -1,12 +1,8 @@
 
 from ScrollableFrame import ScrollableFrame
-from ConversionDataViews import ConversionDataViews
-from ConversionDataQueue import ConversionDataQueue
+from FileViews import FileViews
 import Types
-from LibreOfficeManager import (
-    libreOfficeManager,
-    LibreOfficeManager
-)
+import LibreOfficeManager
 from FileViews import FileViews
 import utils
 
@@ -23,8 +19,6 @@ from enum import Enum
 from pprint import pprint
 
 def main() -> None:
-
-    coversionDataQueue: ConversionDataQueue = ConversionDataQueue()
 
     root: tk.Tk = tk.Tk()
     root.minsize(
@@ -74,36 +68,54 @@ def main() -> None:
 
     def selectDocxFiles() -> None:
         print("Select files clicked!")
+
         filePaths = filedialog.askopenfilenames(
             title="Select DOCX files",
             filetypes=[("Word documents", "*.docx")]
         )
+
         if not filePaths:
             return
-        validPaths: list[Path] = []
-        invalidPathStrs: list[str] = []
+
+        validFilePaths: list[Path] = []
+        invalidFilePathStrs: list[str] = []
+        alreadyAddedFilePathStrs: list[str] = []
+
         for filePath in filePaths:
             path = Path(filePath)
-            if (
-                path.exists() and
-                path.is_file() and
-                path.suffix.lower() == ".docx"
-            ):
-                validPaths.append(path)
-            else:
-                invalidPathStrs.append(str(path))
 
-        if len(invalidPathStrs) >= 1:
-            invalidPathsStr: str = "\n".join(invalidPathStrs)
+            if (
+                not path.exists() or
+                not path.is_file() or
+                path.suffix.lower() != ".docx"
+            ):
+                invalidFilePathStrs.append(str(path))
+                continue
+
+            if inputFilesViews.doesFileAlreadyExist(path):
+                alreadyAddedFilePathStrs.append(str(path))
+                continue
+
+            validFilePaths.append(path)
+
+        if invalidFilePathStrs:
             messagebox.showerror(
                 title="Invalid files selected",
-                message=f"These files are invalid:\n{invalidPathsStr}",
+                message="These files are invalid:\n" + "\n".join(invalidFilePathStrs),
                 icon="error"
             )
 
-        print("Successfully selected files:")
-        pprint(validPaths)
-        inputFilesViews.addFileViews(validPaths)
+        if alreadyAddedFilePathStrs:
+            messagebox.showwarning(
+                title="Files already selected",
+                message="These files have already been added:\n" + "\n".join(alreadyAddedFilePathStrs),
+                icon="warning"
+            )
+
+        if validFilePaths:
+            print("Successfully selected files:")
+            pprint(validFilePaths)
+            inputFilesViews.addFileViews(validFilePaths)
 
     addDocxFilesButton: ttk.Button = ttk.Button(
         master=contentFrame,
@@ -199,7 +211,7 @@ def main() -> None:
             case _:
                 raise ValueError(f"Invalid output location option: '{selectedOutputLocationOption.value}'")
 
-        conversionDatas: list[Types.ConversionData] = []
+        conversionRequests: list[LibreOfficeManager.Types.ConversionRequest] = []
 
         reservedOutputPaths: set[Path] = set()
 
@@ -281,14 +293,90 @@ def main() -> None:
                 else:
                     raise ValueError(f"File already exists dialogue result is invalid '{fileAlreadyExistsDialogResult}'")
 
-            conversionDatas.append(
-                Types.ConversionData(
-                    inputFilePath=inputFilePath,
+            conversionRequests.append(
+                LibreOfficeManager.Types.ConversionRequest(
+                    inputDocxFilePath=inputFilePath,
                     outputFilePath=outputFilePath
                 )
             )
 
-        coversionDataQueue.addConversionDatas(conversionDatas)
+        if not conversionRequests:
+            messagebox.showwarning(
+                title="No conversions to perform",
+                message="There are no valid conversions in the batch.",
+                icon="warning"
+            )
+            return
+
+        successfulConversions = 0
+        failedConversions = 0
+        cancelled = False
+
+        for index, conversionRequest in enumerate(conversionRequests, start=1):
+
+            print(f"Converting ({index}/{len(conversionRequests)}): '{conversionRequest.inputDocxFilePath}'")
+
+            try:
+                conversionResponse = LibreOfficeManager.libreOfficeManager.convert(
+                    conversionRequest=conversionRequest
+                )
+
+                if conversionResponse.success:
+                    successfulConversions += 1
+                    print(
+                        f"Successfully converted: "
+                        f"{conversionRequest.outputFilePath}"
+                    )
+                    continue
+
+                failedConversions += 1
+
+                errorMessage = (
+                    f"Failed to convert:\n\n"
+                    f"Input: {conversionRequest.inputDocxFilePath}\n"
+                    f"Output: {conversionRequest.outputFilePath}\n\n"
+                    f"Response: {conversionResponse}"
+                )
+
+            except Exception as e:
+                failedConversions += 1
+                errorMessage = (
+                    f"An exception occurred while converting:\n\n"
+                    f"Input: {conversionRequest.inputDocxFilePath}\n"
+                    f"Output: {conversionRequest.outputFilePath}\n\n"
+                    f"Error: {e}"
+                )
+
+            continueConversions = messagebox.askyesno(
+                title="Conversion failed",
+                message=(
+                    f"{errorMessage}\n\n"
+                    f"Would you like to continue with the remaining conversions?"
+                ),
+                icon="error"
+            )
+
+            if not continueConversions:
+                cancelled = True
+                break
+
+        summary = (
+            f"Successful conversions: {successfulConversions}\n"
+            f"Failed conversions: {failedConversions}\n"
+            f"Remaining conversions: "
+            f"{len(conversionRequests) - successfulConversions - failedConversions}"
+        )
+
+        if cancelled:
+            messagebox.showinfo(
+                title="Conversion batch stopped",
+                message=summary
+            )
+        else:
+            messagebox.showinfo(
+                title="Conversion batch completed",
+                message=summary
+            )
 
     def convertAllInputFilePaths() -> None:
         inputFilePaths = inputFilesViews.getFilePaths()
@@ -312,24 +400,6 @@ def main() -> None:
     )
     convertAllSelectedInputPathsButton.pack()
 
-    conversionDataViews: ConversionDataViews = ConversionDataViews(
-        master=contentFrame
-    )
-    conversionDataViews.pack()
-
-    def updateConversionDataViews() -> None:
-        conversionDatasTuple = coversionDataQueue.getConversionDatasTuple()
-        conversionDataViews.updateConversionDataViews(conversionDatasTuple)
-        root.after(
-            ms=1500,
-            func=updateConversionDataViews
-        )
-
-    root.after(
-        ms=0,
-        func=updateConversionDataViews
-    )
-
     updatingLibreOfficeLabel: ttk.Label = ttk.Label(
         master=root,
         text="Updating LibreOffice..."
@@ -346,7 +416,7 @@ def main() -> None:
         master=root,
         orient="horizontal",
         mode="determinate",
-        maximum=LibreOfficeManager.UpdateProgressReport.Stage.totalSteps(),
+        maximum=LibreOfficeManager.LibreOfficeManager.UpdateProgressReport.Stage.totalSteps(),
         value=0
     )
     updatingLibreOfficeStageProgressBar.pack()
@@ -367,7 +437,7 @@ def main() -> None:
     updatingLibreOfficeProgressInStageProgressBar.pack()
 
     def updateUpdatingLibreOfficeUI(
-        updateProgressReport: LibreOfficeManager.UpdateProgressReport
+        updateProgressReport: LibreOfficeManager.LibreOfficeManager.UpdateProgressReport
     ) -> None:
 
         stage = updateProgressReport.currentStage
@@ -383,13 +453,13 @@ def main() -> None:
     def update() -> None:
         try:
             def updateProgressHook(
-                updateProgressReport: LibreOfficeManager.UpdateProgressReport
+                updateProgressReport: LibreOfficeManager.LibreOfficeManager.UpdateProgressReport
             ) -> None:
                 root.after(
                     ms=0,
                     func=lambda report=updateProgressReport: updateUpdatingLibreOfficeUI(report)
                 )
-            updateResult = libreOfficeManager.update(
+            updateResult = LibreOfficeManager.libreOfficeManager.update(
                 updateProgressHook=updateProgressHook
             )
 

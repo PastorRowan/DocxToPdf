@@ -422,7 +422,7 @@ def makeErrorResponse(
                 success=False,
                 error=errorMessage
             )
-        case SharedTypes.Command.START_CONVERSION:
+        case SharedTypes.Command.CONVERT:
             return SharedTypes.ConversionResponse(
                 id=request.id,
                 success=False,
@@ -473,7 +473,7 @@ def processRequest(
                 response = server.startServer(
                     startServerRequest=request
                 )
-            case SharedTypes.Command.START_CONVERSION:
+            case SharedTypes.Command.CONVERT:
                 response = server.convert(
                     conversionRequest=request
                 )
@@ -531,7 +531,7 @@ def readRequest(line: str) -> SharedTypes.Request:
     match command:
         case SharedTypes.Command.START_SERVER:
             return SharedTypes.StartServerRequest.fromJson(line)
-        case SharedTypes.Command.START_CONVERSION:
+        case SharedTypes.Command.CONVERT:
             return SharedTypes.ConversionRequest.fromJson(line)
         case SharedTypes.Command.STOP_CONVERSION:
             return SharedTypes.StopConverionRequest.fromJson(line)
@@ -569,7 +569,7 @@ def main():
 
                 command = request.command
 
-                if command == SharedTypes.Command.START_CONVERSION:
+                if command == SharedTypes.Command.CONVERT:
 
                     conversionExecutor.submit(
                         processRequest,

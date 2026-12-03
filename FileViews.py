@@ -42,7 +42,7 @@ class FileViews(ttk.Labelframe):
             expand=False
         )
 
-    def getFileView(
+    def _getFileView(
         self,
         file: Path
     ) -> FileView | None:
@@ -66,11 +66,17 @@ class FileViews(ttk.Labelframe):
     def getSelectedFilesCount(self) -> int:
         return len(self._selectedFileViews)
 
+    def doesFileAlreadyExist(
+        self,
+        file: Path
+    ) -> bool:
+        return (self._getFileView(file) is not None)
+
     def toggleFileViewSelection(
         self,
         file: Path
     ) -> None:
-        fileView = self.getFileView(file)
+        fileView = self._getFileView(file)
         if fileView is None:
             return
         if file in self._selectedFileViews:
@@ -122,7 +128,7 @@ class FileViews(ttk.Labelframe):
         self,
         file: Path
     ) -> None:
-        fileView = self.getFileView(file)
+        fileView = self._getFileView(file)
         if fileView is not None:
             fileView.updateFileView(file)
 
@@ -131,9 +137,7 @@ class FileViews(ttk.Labelframe):
         file: Path
     ) -> None:
         self._selectedFileViews.pop(file, None)
-
         fileView = self._fileViews.pop(file, None)
-
         if fileView is not None:
             fileView.destroy()
 
@@ -156,7 +160,7 @@ class FileViews(ttk.Labelframe):
 
         # Add or update conversion views.
         for file in files:
-            fileView = self.getFileView(file)
+            fileView = self._getFileView(file)
             if fileView is None:
                 self.addFileView(file)
             else:
