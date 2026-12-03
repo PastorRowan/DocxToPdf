@@ -154,16 +154,23 @@ class ConversionDataQueue:
                 if not conversionData.isValid():
                     raise Exception("conversion data is invalid")
 
-                startConversionResponse = libreOfficeManager.startConversion(
-                    startConversionRequest=LibreOfficeManager.Types.StartConversionRequest(
-                        id=str(conversionData.id),
-                        inputDocxFilePath=conversionData.inputFilePath,
-                        outputFilePath=conversionData.outputFilePath
-                    )
+                conversionRequest=LibreOfficeManager.Types.ConversionRequest(
+                    id=str(conversionData.id),
+                    inputDocxFilePath=conversionData.inputFilePath,
+                    outputFilePath=conversionData.outputFilePath
                 )
 
-                if not startConversionResponse.success:
-                    raise RuntimeError("Failed to start conversion")
+                conversionResponse = libreOfficeManager.convert(
+                    conversionRequest=conversionRequest
+                )
+
+                if not conversionResponse.success:
+                    raise RuntimeError(
+                        "Failed to convert file:\n"
+                        f"id: '{conversionResponse.id}'\n"
+                        f"input DOCX file path: '{conversionResponse.inputDocxFilePath}'\n"
+                        f"output file path: '{conversionResponse.outputFilePath}'"
+                    )
 
             except Exception as e:
                 print("Failed to convert file: ", e)

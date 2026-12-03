@@ -79,13 +79,13 @@ class StartServerResponse(Response):
     command = Command.START_SERVER
 
 @dataclass(kw_only=True)
-class StartConversionRequest(Request):
+class ConversionRequest(Request):
     command = Command.START_CONVERSION
     inputDocxFilePath: Path
     outputFilePath: Path
 
 @dataclass(kw_only=True)
-class StartConversionResponse(Response):
+class ConversionResponse(Response):
     command = Command.START_CONVERSION
     inputDocxFilePath: Path
     outputFilePath: Path

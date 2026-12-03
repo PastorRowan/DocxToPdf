@@ -68,12 +68,16 @@ def main() -> None:
     convertToComboBox.pack()
 
     inputFilesViews: FileViews = FileViews(
-        master=contentFrame
+        master=contentFrame,
+        text="Input DOCX files"
     )
 
-    def selectFiles() -> None:
+    def selectDocxFiles() -> None:
         print("Select files clicked!")
-        filePaths = filedialog.askopenfilenames(filetypes=[("Word documents", "*.docx")])
+        filePaths = filedialog.askopenfilenames(
+            title="Select DOCX files",
+            filetypes=[("Word documents", "*.docx")]
+        )
         if not filePaths:
             return
         validPaths: list[Path] = []
@@ -101,12 +105,29 @@ def main() -> None:
         pprint(validPaths)
         inputFilesViews.addFileViews(validPaths)
 
-    selectDocxFilesButton: ttk.Button = ttk.Button(
+    addDocxFilesButton: ttk.Button = ttk.Button(
         master=contentFrame,
-        text="Select files",
-        command=selectFiles
+        text="Add DOCX files",
+        command=selectDocxFiles
     )
-    selectDocxFilesButton.pack()
+    addDocxFilesButton.pack()
+
+    def removeAllSelectedInputFiles() -> None:
+        if inputFilesViews.getSelectedFilesCount() >= 1:
+            inputFilesViews.removeSelectedFileViews()
+        else:
+            messagebox.showerror(
+                title="No input files selected",
+                message="Please select input files before attempting to remove them.",
+                icon="error"
+            )
+
+    removeAllSelectedInputFilesButton: ttk.Button = ttk.Button(
+        master=contentFrame,
+        text="Remove all selected input files",
+        command=removeAllSelectedInputFiles
+    )
+    removeAllSelectedInputFilesButton.pack()
 
     inputFilesViews.pack()
 
@@ -140,12 +161,11 @@ def main() -> None:
     )
     savePdfFilesInSelectedDirectoryRadioButton.pack()
 
-    def convertAllInputFilePaths() -> None:
+    def convertFiles(
+        files: tuple[ Path, ... ]
+    ) -> None:
 
-        selectedOutputLocationOption = getSelectedOutputLocationOption()
-        inputFilePaths = inputFilesViews.getFilePaths()
-
-        if not inputFilePaths:
+        if not files:
             messagebox.showerror(
                 title="No input files selected",
                 message="Please select input files before conversion",
@@ -153,18 +173,20 @@ def main() -> None:
             )
             return
 
+        selectedOutputLocationOption = getSelectedOutputLocationOption()
+
         outputDirectoryPath: Path | None = None
 
         match selectedOutputLocationOption:
             case OutputLocationOptions.SAVE_PDF_FILES_NEXT_TO_DOCX_FILES:
                 pass
             case OutputLocationOptions.SAVE_PDF_FILES_IN_SELECTED_DIRECTORY:
-                firstInputFilePath = inputFilePaths[0]
+                firstInputFilePath = files[0]
                 initialDirectory = (
                     firstInputFilePath.parent
                     if all(
                         path.parent == firstInputFilePath.parent
-                        for path in inputFilePaths
+                        for path in files
                     )
                     else None
                 )
@@ -181,7 +203,7 @@ def main() -> None:
 
         reservedOutputPaths: set[Path] = set()
 
-        for inputFilePath in inputFilePaths:
+        for inputFilePath in files:
 
             outputFilePath: Path
 
@@ -268,12 +290,27 @@ def main() -> None:
 
         coversionDataQueue.addConversionDatas(conversionDatas)
 
-    convertAllButton: ttk.Button = ttk.Button(
+    def convertAllInputFilePaths() -> None:
+        inputFilePaths = inputFilesViews.getFilePaths()
+        convertFiles(inputFilePaths)
+
+    convertAllInputPathsButton: ttk.Button = ttk.Button(
         master=contentFrame,
         text="Convert all",
         command=convertAllInputFilePaths
     )
-    convertAllButton.pack()
+    convertAllInputPathsButton.pack()
+
+    def convertAllSelectedInputPaths() -> None:
+        selectedInputFilePaths = inputFilesViews.getSelectedFilePaths()
+        convertFiles(selectedInputFilePaths)
+
+    convertAllSelectedInputPathsButton: ttk.Button = ttk.Button(
+        master=contentFrame,
+        text="Convert all selected",
+        command=convertAllSelectedInputPaths
+    )
+    convertAllSelectedInputPathsButton.pack()
 
     conversionDataViews: ConversionDataViews = ConversionDataViews(
         master=contentFrame

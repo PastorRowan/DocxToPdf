@@ -169,73 +169,64 @@ class LibreOfficeServer:
 
             raise
 
-    def startConversion(
+    def convert(
         self,
-        startConversionRequest: SharedTypes.StartConversionRequest
-    ) -> SharedTypes.StartConversionResponse:
+        conversionRequest: SharedTypes.ConversionRequest
+    ) -> SharedTypes.ConversionResponse:
 
         with self.conversionControlLock:
 
             with self.lock:
 
                 if self.desktop is None:
-                    raise RuntimeError(
-                        "LibreOffice server is not running."
-                    )
+                    raise RuntimeError("LibreOffice server is not running.")
 
-                if not startConversionRequest.inputDocxFilePath.is_file():
-                    raise FileNotFoundError(
-                        startConversionRequest.inputDocxFilePath
-                    )
+                if not conversionRequest.inputDocxFilePath.is_file():
+                    raise FileNotFoundError(conversionRequest.inputDocxFilePath)
 
-                conversionThread = self.conversionThread
-
-            # Stop an existing conversion, if necessary.
-            if conversionThread is not None:
-
-                if conversionThread.is_alive():
-                    self._requestStopConversion()
-
-                # Do not hold self.lock while joining.
-                conversionThread.join(timeout=5)
-
-                if conversionThread.is_alive():
-                    raise RuntimeError(
-                        "The previous conversion has not stopped yet."
-                    )
-
-            with self.lock:
-
-                if self.desktop is None:
-                    raise RuntimeError(
-                        "LibreOffice server is not running."
-                    )
+                # A previous conversion should already have finished.
+                if (
+                    self.conversionThread is not None
+                    and self.conversionThread.is_alive()
+                ):
+                    raise RuntimeError("A conversion is already running.")
 
                 self.stopRequested = False
 
                 self.conversionStatus = SharedTypes.ConversionStatus(
                     state=SharedTypes.ConversionStatus.State.RUNNING,
-                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
-                    outputFilePath=startConversionRequest.outputFilePath
+                    inputDocxFilePath=conversionRequest.inputDocxFilePath,
+                    outputFilePath=conversionRequest.outputFilePath
                 )
 
-                self.conversionThread = threading.Thread(
+                conversionThread = threading.Thread(
                     target=self._conversionWorker,
                     args=(
                         self.desktop,
-                        startConversionRequest.inputDocxFilePath,
-                        startConversionRequest.outputFilePath
+                        conversionRequest.inputDocxFilePath,
+                        conversionRequest.outputFilePath
                     ),
                     daemon=True
                 )
 
-                self.conversionThread.start()
+                self.conversionThread = conversionThread
+                conversionThread.start()
 
-            return SharedTypes.StartConversionResponse(
-                id=startConversionRequest.id,
-                success=True,
-                inputDocxFilePath=startConversionRequest.inputDocxFilePath,
-                outputFilePath=startConversionRequest.outputFilePath
+            # Wait for the entire conversion, including its cleanup.
+            # Do NOT hold self.lock here.
+            conversionThread.join()
+
+            with self.lock:
+                status = self.conversionStatus
+
+            success = (status.state == SharedTypes.ConversionStatus.State.COMPLETED)
+
+            return SharedTypes.ConversionResponse(
+                id=conversionRequest.id,
+                success=success,
+                inputDocxFilePath=conversionRequest.inputDocxFilePath,
+                outputFilePath=conversionRequest.outputFilePath,
+                error=status.error
             )
 
     def _conversionWorker(
@@ -315,11 +306,11 @@ class LibreOfficeServer:
         prop.Value = value
         return prop
 
-    def _requestStopConversion(self) -> bool:
+    def _requestStopConversion(self) -> threading.Thread | None:
         with self.lock:
             conversionThread = self.conversionThread
             if conversionThread is None or not conversionThread.is_alive():
-                return False
+                return None
             self.stopRequested = True
             document = self.conversionDocument
         if document is not None:
@@ -327,26 +318,27 @@ class LibreOfficeServer:
                 document.close(True)
             except Exception:
                 pass
-        return True
+        return conversionThread
 
     def stopConversion(
         self,
         stopConversionRequest: SharedTypes.StopConverionRequest
     ) -> SharedTypes.StopConversionResponse:
-
-        with self.conversionControlLock:
-            stopped = self._requestStopConversion()
-
-        if not stopped:
+        conversionThread = self._requestStopConversion()
+        if conversionThread is None:
             return SharedTypes.StopConversionResponse(
                 id=stopConversionRequest.id,
                 success=False,
-                error="No conversion is currently running."
+                error="No active conversion to stop."
             )
-
+        # Wait until the worker has finished, including its cleanup.
+        conversionThread.join()
+        with self.lock:
+            success = (self.conversionStatus.state == SharedTypes.ConversionStatus.State.CANCELLED)
         return SharedTypes.StopConversionResponse(
             id=stopConversionRequest.id,
-            success=True
+            success=success,
+            error=None if success else "The conversion did not finish in a cancelled state."
         )
 
     def getConversionStatus(
@@ -431,7 +423,7 @@ def makeErrorResponse(
                 error=errorMessage
             )
         case SharedTypes.Command.START_CONVERSION:
-            return SharedTypes.StartConversionResponse(
+            return SharedTypes.ConversionResponse(
                 id=request.id,
                 success=False,
                 inputDocxFilePath=request.inputDocxFilePath,
@@ -482,8 +474,8 @@ def processRequest(
                     startServerRequest=request
                 )
             case SharedTypes.Command.START_CONVERSION:
-                response = server.startConversion(
-                    startConversionRequest=request
+                response = server.convert(
+                    conversionRequest=request
                 )
             case SharedTypes.Command.STOP_CONVERSION:
                 response = server.stopConversion(
@@ -540,7 +532,7 @@ def readRequest(line: str) -> SharedTypes.Request:
         case SharedTypes.Command.START_SERVER:
             return SharedTypes.StartServerRequest.fromJson(line)
         case SharedTypes.Command.START_CONVERSION:
-            return SharedTypes.StartConversionRequest.fromJson(line)
+            return SharedTypes.ConversionRequest.fromJson(line)
         case SharedTypes.Command.STOP_CONVERSION:
             return SharedTypes.StopConverionRequest.fromJson(line)
         case SharedTypes.Command.GET_CONVERSION_STATUS:
@@ -559,6 +551,7 @@ def main():
 
     server = LibreOfficeServer(Path(sys.argv[1]))
 
+    conversionExecutor = ThreadPoolExecutor(max_workers=1)
     executor = ThreadPoolExecutor(max_workers=4)
 
     try:
@@ -576,15 +569,29 @@ def main():
 
                 command = request.command
 
+                if command == SharedTypes.Command.START_CONVERSION:
+
+                    conversionExecutor.submit(
+                        processRequest,
+                        server,
+                        request
+                    )
                 # Lifecycle operations act as synchronization barriers.
-                if command in (
+                elif command in (
                     SharedTypes.Command.START_SERVER,
                     SharedTypes.Command.SHUTDOWN_SERVER,
                     SharedTypes.Command.EXIT
                 ):
 
+                    if command in (
+                        SharedTypes.Command.SHUTDOWN_SERVER,
+                        SharedTypes.Command.EXIT
+                    ):
+                        server._requestStopConversion()
+
                     # Finish previously submitted requests first.
                     executor.shutdown(wait=True)
+                    conversionExecutor.shutdown(wait=True)
 
                     # Process the lifecycle operation synchronously.
                     processRequest(
@@ -595,8 +602,9 @@ def main():
                     if command == SharedTypes.Command.EXIT:
                         break
 
-                    # Accept further requests.
+                    # Recreate both executors.
                     executor = ThreadPoolExecutor(max_workers=4)
+                    conversionExecutor = ThreadPoolExecutor(max_workers=1)
 
                 else:
 
@@ -618,6 +626,7 @@ def main():
     finally:
 
         executor.shutdown(wait=True)
+        conversionExecutor.shutdown(wait=True)
 
         try:
             server.shutdownServer(

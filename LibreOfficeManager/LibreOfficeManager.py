@@ -208,21 +208,21 @@ class LibreOfficeManager():
                     error=str(e)
                 )
 
-    def startConversion(
+    def convert(
         self,
-        startConversionRequest: Types.StartConversionRequest
-    ) -> Types.StartConversionResponse:
+        conversionRequest: Types.ConversionRequest
+    ) -> Types.ConversionResponse:
 
         try:
 
             responseJsonLine = self._sendCommand(
-                request=Types.StartConversionRequest(
-                    id=startConversionRequest.id,
-                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
-                    outputFilePath=startConversionRequest.outputFilePath
+                request=Types.ConversionRequest(
+                    id=conversionRequest.id,
+                    inputDocxFilePath=conversionRequest.inputDocxFilePath,
+                    outputFilePath=conversionRequest.outputFilePath
                 )
             )
-            return Types.StartConversionResponse.fromJson(responseJsonLine)
+            return Types.ConversionResponse.fromJson(responseJsonLine)
 
         except Exception as e:
             print(f"Failed to start conversion via UNO server: {e}")
@@ -231,24 +231,24 @@ class LibreOfficeManager():
 
                 print("Attempting CLI conversion instead.")
                 if not self.cliPdfConversion(
-                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
-                    outputPdfFilePath=startConversionRequest.outputFilePath,
+                    inputDocxFilePath=conversionRequest.inputDocxFilePath,
+                    outputPdfFilePath=conversionRequest.outputFilePath,
                 ):
                     raise RuntimeError("LibreOffice CLI conversion failed.")
 
-                return Types.StartConversionResponse(
-                    id=startConversionRequest.id,
-                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
-                    outputFilePath=startConversionRequest.outputFilePath,
+                return Types.ConversionResponse(
+                    id=conversionRequest.id,
+                    inputDocxFilePath=conversionRequest.inputDocxFilePath,
+                    outputFilePath=conversionRequest.outputFilePath,
                     success=True
                 )
 
             except Exception as e:
 
-                return Types.StartConversionResponse(
-                    id=startConversionRequest.id,
-                    inputDocxFilePath=startConversionRequest.inputDocxFilePath,
-                    outputFilePath=startConversionRequest.outputFilePath,
+                return Types.ConversionResponse(
+                    id=conversionRequest.id,
+                    inputDocxFilePath=conversionRequest.inputDocxFilePath,
+                    outputFilePath=conversionRequest.outputFilePath,
                     success=False,
                     error=str(e)
                 )
@@ -347,10 +347,10 @@ class LibreOfficeManager():
 
     def testUnoServer(
         self,
-        startConversionRequest: Types.StartConversionRequest
-    ) -> Types.StartConversionResponse:
-        return self.startConversion(
-            startConversionRequest=startConversionRequest
+        conversionRequest: Types.ConversionRequest
+    ) -> Types.ConversionResponse:
+        return self.convert(
+            conversionRequest=conversionRequest
         )
 
     def cliPdfConversion(
@@ -503,7 +503,7 @@ class LibreOfficeManager():
         updateProgressHook: UpdateLibreOfficeProgressHook,
     ) -> UpdateResult:
 
-        if True:
+        if False:
             print("Skipping update for testing")
             updateProgressHook(
                 self.UpdateProgressReport(
@@ -712,7 +712,7 @@ class LibreOfficeManager():
 
                     # Test the UNO server.
                     startConversionResponse = self.testUnoServer(
-                        startConversionRequest=Types.StartConversionRequest(
+                        conversionRequest=Types.ConversionRequest(
                             inputDocxFilePath=Paths.testDocxFile(),
                             outputFilePath=Paths.testOutputFile()
                         )
